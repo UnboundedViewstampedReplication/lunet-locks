@@ -1,7 +1,7 @@
 # Architecture and operations
 
 This service is an advisory-lock application built on
-[`uvrr-core`](https://github.com/lua-lunet/uvrr-core) (package `vrr-core`),
+[`uvr-core`](https://github.com/lua-lunet/uvr-core) (package `vrr-core`),
 a sans-IO Viewstamped-Replication-Revisited core. The core is one total
 function, `tick + message + state -> state + list(messages)`; the host owns
 time, transport, storage, packetization, threading, and naming. The service
@@ -17,7 +17,7 @@ flowchart LR
     R1 <-->|LAL Peer Protocol\nraw UDP| R2[Replica n1\nTeal/Lunet]
     R1 <-->|LAL Peer Protocol\nraw UDP| R3[Replica n3\nTeal/Lunet]
     R1 <--> A[Rust advisory-lock adapter]
-    A <--> V[uvrr-core Replica]
+    A <--> V[uvr-core Replica]
     A --> L[Committed lock state machine]
     A -.->|append-only binary journal| J[Event journal files]
     J --> LF[lock-feed\nREST + WebSocket]
@@ -164,7 +164,7 @@ sequenceDiagram
     participant C as TCP client
     participant F as n2 backup
     participant L as n1 primary
-    participant V as uvrr-core quorum
+    participant V as uvr-core quorum
     C->>F: NDJSON request (message_id)
     F->>L: UDP forward-request (same JSON, message_id)
     L->>V: propose operation
@@ -451,7 +451,7 @@ Clients keep a stable `client_id`, use increasing `request_num` values,
 retain only one outstanding request, and retry the exact same envelope. See
 [the client protocol](client-protocol.md) for request, reply, and
 membership-administration semantics and
-[uvrr-core](https://github.com/lua-lunet/uvrr-core) for all replication
+[uvr-core](https://github.com/lua-lunet/uvr-core) for all replication
 mechanics and safety proofs.
 
 ## Let it crash

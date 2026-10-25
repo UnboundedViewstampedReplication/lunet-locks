@@ -12,11 +12,11 @@
 //! # The from/to derivation (honest, printed in the bin's --help)
 //!
 //! The telemetry envelope carries no sender: the wire header's 20-byte
-//! prefix is `tag(4 BE) era(4) view(4) slot(8)` and uVRR's wire contract
+//! prefix is `tag(4 BE) era(4) view(4) slot(8)` and uVR's wire contract
 //! names no sender on the datagram. The tape derives the endpoint labels
 //! from what each record actually carries:
 //!
-//! - marker-1 `Wire` (a raw uVRR datagram the recorder RECEIVED):
+//! - marker-1 `Wire` (a raw uVR datagram the recorder RECEIVED):
 //!   `to` = the recorder's node id; `from` = the sender the recorder's
 //!   own `commit-in` JSON log line names for the frame's
 //!   `(era, view, slot)`, when `--logs` supplies the recorder's JSON
@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use tbio::envelope::{Marker, Record};
 use tbio::retention;
 
-/// The wire tag table (uVRR `wire.rs`), for the line's honest `tag`.
+/// The wire tag table (uVR `wire.rs`), for the line's honest `tag`.
 pub fn tag_name(tag: u32) -> &'static str {
     match tag {
         2 => "prepare",
@@ -132,7 +132,7 @@ impl Kind {
     }
 }
 
-/// One parsed uVRR datagram body: the fields the tape line carries.
+/// One parsed uVR datagram body: the fields the tape line carries.
 struct WireBody {
     tag: u32,
     era: u32,
@@ -144,7 +144,7 @@ struct WireBody {
     lock: Option<Map<String, Value>>,
 }
 
-/// Parses one uVRR frame (trailer already stripped) into its body
+/// Parses one uVR frame (trailer already stripped) into its body
 /// fields. `None` when the frame is too short to carry the 20-byte
 /// header — the parser never guesses past what the bytes carry.
 fn wire_body(front: &[u8]) -> Option<WireBody> {
@@ -501,7 +501,7 @@ mod tests {
     use std::path::Path;
     use tbio::{AofFile, Options};
 
-    /// One uVRR Commit frame: tag(4 BE) | era | view | slot, the body
+    /// One uVR Commit frame: tag(4 BE) | era | view | slot, the body
     /// discriminant repeating the tag's low byte, the committed frontier.
     fn commit_frame(era: u32, view: u32, slot: u64) -> Vec<u8> {
         let mut frame = Vec::new();
@@ -514,7 +514,7 @@ mod tests {
         frame
     }
 
-    /// One uVRR Prepare frame: the 20-byte header plus the tag's low byte.
+    /// One uVR Prepare frame: the 20-byte header plus the tag's low byte.
     fn prepare_frame(era: u32, view: u32, slot: u64) -> Vec<u8> {
         let mut frame = Vec::new();
         frame.extend_from_slice(&2u32.to_be_bytes());

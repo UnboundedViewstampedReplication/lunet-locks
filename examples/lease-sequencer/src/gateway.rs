@@ -1,6 +1,6 @@
 //! The application-protocol gateway (`docs/src/rfc-application-protocol.md`):
 //! the role a node holds when it terminates alien application traffic over
-//! uVRR. The gateway holds sessions, assigns the command identity
+//! uVR. The gateway holds sessions, assigns the command identity
 //! (`pack_128(session_id, counter)`), keeps the nexus — the map from a
 //! command's uuid to the opaque socket handle the command arrived on,
 //! together with the command in flight — and answers each committed

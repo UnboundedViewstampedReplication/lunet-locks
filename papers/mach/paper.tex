@@ -22,7 +22,7 @@
 \fancyhead[R]{\normalfont\footnotesize\thepage}
 \fancyfoot[C]{\normalfont\scriptsize\paperversion}
 \renewcommand{\headrulewidth}{0pt}
-\fancypagestyle{uvrrfirst}{%
+\fancypagestyle{uvrfirst}{%
   \fancyhf{}
   \fancyhead[L]{\normalfont\scriptsize DISKLESS VRR --- \paperrevision\ --- \paperversion}
   \fancyhead[R]{\normalfont\footnotesize\thepage}
@@ -74,9 +74,9 @@ designs; all numbers and charts are placeholders (marked ``dummy'').}}\par}
 
 \begin{document}
 \maketitle
-\thispagestyle{uvrrfirst}
+\thispagestyle{uvrfirst}
 \begin{abstract}
-Unbounded Viewstamped Replication (uVRR) retells David Turner's construction
+Unbounded Viewstamped Replication (uVR) retells David Turner's construction
 for keeping a consensus pipeline unbounded through cluster reconfiguration
 \cite{turner} in the vocabulary of Viewstamped Replication Revisited
 \cite{vrr}: era-indexed ballots, weighted quorums, the leader casting vote,
@@ -87,7 +87,7 @@ demonstration. The demonstration matters because the failure is measured,
 not hypothetical: Alagappan et al.\ documented consensus-based storage
 losing committed data when crashed nodes rejoined as themselves, trusting
 state they no longer had
-\cite{alagappan2018}. uVRR eliminates that class by design: Crash-Recovery is
+\cite{alagappan2018}. uVR eliminates that class by design: Crash-Recovery is
 converted into Crash-Stop, and a crashed node reincarnates as a new node that
 rejoins as a weight-0 standby (a \emph{standby} is a non-voting member: zero
 voting weight, part of no quorum, inactive in the Viewstamped Replication
@@ -150,10 +150,10 @@ et al.\ had formalized the same boundary for diskless crash recovery
 extended report is the same class.
 
 This paper takes the position that the amnesia class is better eliminated by
-design than repaired by a smarter recovery path. The motivating uVRR proposal
+design than repaired by a smarter recovery path. The motivating uVR proposal
 asks whether a strongly consistent replicated service can replace failed
 members while continuing to process requests, without forcing its log to disk
-on the normal agreement path \cite{uvrr}. Unbounded Viewstamped Replication
+on the normal agreement path \cite{uvr}. Unbounded Viewstamped Replication
 answers by converting Crash-Recovery into Crash-Stop: a low-latency cluster
 reconfiguration evicts the crashed identity through a forced sequence of
 unit weight changes, and the node \emph{reincarnates} on restart as a new
@@ -194,7 +194,7 @@ committed operations; a crashed replica must not cast votes using forgotten
 state; and a reply must correspond to an operation with the promised client
 semantics. Progress and elapsed time impose additional assumptions. The
 central unresolved claim is stated explicitly: \emph{every execution of the
-intended uVRR message protocol, under a specified crash-recovery model,
+intended uVR message protocol, under a specified crash-recovery model,
 implements a linearizable replicated state machine across arbitrarily many
 reconfigurations}. The results below discharge parts of this claim --- as
 kernel-checked component theorems, stated obligations, and a demonstration ---
@@ -746,7 +746,7 @@ would bypass precisely this obligation.
 The 2012 reconfiguration protocol stops taking new client requests in the old
 epoch, transfers the committed state, and activates the replacement group.
 Section 7.5 explicitly discusses the resulting delay and prewarming as a way
-to reduce it. The uVRR objective instead calls for progress during the
+to reduce it. The uVR objective instead calls for progress during the
 transition. Equation~\eqref{eq:p1} and casting-vote scheduling address part
 of that difference, while the interaction with recovery remains to be proved.
 
@@ -830,7 +830,7 @@ bypassing view equality permits an unsupported new-view vote. The constructive
 control and source mutation both check this boundary.
 
 This is a complete safety induction for the stated crash-free shared model,
-not yet the requested uVRR theorem. Unique source activation is enforced by an
+not yet the requested uVR theorem. Unique source activation is enforced by an
 unused-view guard, and source histories may continue issuing prepares after
 replicas have fenced that view. Their eventual acceptance is constrained by
 replica guards. A refinement must justify these abstractions from unique
@@ -859,7 +859,7 @@ divergence in Appendix B.1 and Figure 1 of their extended report
 message and recovers into a lower view, and the delayed message later lands
 under a new leader that overwrites committed decisions. That is literature
 about the classic
-crash-recover class, not an open bug here: uVRR eliminates the class by
+crash-recover class, not an open bug here: uVR eliminates the class by
 construction. A crashed node whose durable superblocks record an unflushed
 session reopens under a new incarnation (Crash-Stop-Self-Evict), the leader
 evicts the old identity, and the new identity rejoins as a weight-0 standby
@@ -895,7 +895,7 @@ Removing the filter in a temporary source copy causes Lean rejection.
 
 This is a collector theorem, not a recovery theorem. The published protocol
 requires recovery itself to acquire and propagate its new incarnation through
-a crash-consistent quorum; in uVRR that acquisition is the reincarnation path
+a crash-consistent quorum; in uVR that acquisition is the reincarnation path
 the four-superblock identity contract drives. Its quorum-knowledge persistence argument also
 covers reconstruction, message freshness and resending after pruning. Those
 obligations are not discharged by attaching vectors to ordinary VRR replies.
@@ -938,7 +938,7 @@ identity to the superblock incarnation contract, log integration and liveness
 remain open.
 
 \subsection{Unbounded Viewstamped Replication reincarnation}\label{sec:reincarnation}
-uVRR does not implement crash-recovery. It enforces Crash-Stop-Self-Evict, called
+uVR does not implement crash-recovery. It enforces Crash-Stop-Self-Evict, called
 \emph{reincarnation}: a node whose volatile state was lost reopens as a different
 node. Durable state is four TigerBeetle-style superblocks. A restart that reads all
 four as \code{flushed} marks them \code{unflushed} and continues normally; a restart
@@ -1066,7 +1066,7 @@ argument does not validate optimized transfer automatically.\\
 & Open; the backup-read variant is not claimed linearizable by the source.\\
 7.1--7.5: reconfiguration & Epoch establishment, transfer completion, safe retirement,
 duplicate messages, client routing & Era-history reduction and quorum calculations checked;
-operational repeated uVRR reconfiguration open.\\
+operational repeated uVR reconfiguration open.\\
 8.1--8.3: correctness arguments & Compose normal operation, recovery and reconfiguration;
 state progress assumptions & Component safety results checked. Composition and liveness open.\\
 9: conclusion & Relate the completed results to the replication service & No additional
@@ -1309,12 +1309,12 @@ protocol-aware recovery makes
 the storage layer enforce the protocol's own invariants, and formalized for
 diskless crash recovery by Michael et al. \cite{diskless,recovery}, whose
 crash-vector collection and acquisition ordering are checked as ladder rungs
-here. uVRR differs from both in that it removes the class by construction:
+here. uVR differs from both in that it removes the class by construction:
 no recovered-but-amnesiac identity ever rejoins, so the storage layer is
 never asked to repair one. The voting-weights rules the reincarnation leader
 drives are published in \cite{votingweights}, and the economics of trading
 fsyncs for network round trips are argued in \cite{netdisk}. The motivating
-proposal is \cite{uvrr}.
+proposal is \cite{uvr}.
 
 \section{Conclusion and open obligations}\label{sec:conclusion}
 The shared crash-free model now preserves quorum-voted prefixes across
@@ -1344,7 +1344,7 @@ experiments of Section~\ref{sec:experiments} do not yet supply.
 The present results establish exact component theorems with executable
 evidence and targeted counterexamples. The demonstration implements the
 diskless core for advisory leases and is under active hardening. Completing
-the operational composition will determine the scope of the final uVRR
+the operational composition will determine the scope of the final uVR
 correctness claim; performance and novelty claims will be evaluated against
 that completed specification and its experimental evidence.
 
@@ -1389,7 +1389,7 @@ UW-CSE-16-08-02, 25 August 2016.
 ``Recovering Shared Objects Without Stable Storage [Extended Version],''
 UW-CSE-17-08-01, 5 August 2017; extended version of DISC 2017 paper.
 \url{https://drkp.net/papers/recovery-tr17.pdf}.
-\bibitem{uvrr} simbo1905, ``Unbounded Viewstamped Replication Revisited?''
+\bibitem{uvr} simbo1905, ``Unbounded Viewstamped Replication Revisited?''
 12 August 2026.
 \url{https://simbo1905.wordpress.com/2026/08/12/viewstamped-replication-revisited/}.
 \bibitem{netdisk} simbo1905, ``The network is faster than the disk,'' 12 April

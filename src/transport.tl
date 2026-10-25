@@ -138,7 +138,7 @@ local REINCARNATION_BYTES = 45
 
 -- A lawful identity: the packed pair (system half, crash counter half),
 -- both halves non-zero — the identity law's packing, mirrored here
--- (uvrr-core `ids.rs`): MSB system, LSB crash counter.
+-- (uvr-core `ids.rs`): MSB system, LSB crash counter.
 local function is_lawful(id: integer): boolean
     return id >= 1 and id <= MAX_U32 and math.floor(id / 65536) >= 1 and id % 65536 ~= 0
 end

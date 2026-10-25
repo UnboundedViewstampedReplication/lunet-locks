@@ -1,4 +1,4 @@
-//! Host-side FFI adapter between the LuaJIT host and the uVRR core
+//! Host-side FFI adapter between the LuaJIT host and the uVR core
 //! (`Replica<SegmentedLog, WeightedMajority>` under `Stability::Volatile`).
 //!
 //! The boundary's law: a panic never crosses into C — every ABI entry catches

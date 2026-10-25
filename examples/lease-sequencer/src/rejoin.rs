@@ -1,5 +1,5 @@
 //! The rejoin gossip's joiner half: the host obligation the
-//! strand exposed. Rejoining is a gossip protocol OUTSIDE the main uVRR
+//! strand exposed. Rejoining is a gossip protocol OUTSIDE the main uVR
 //! protocol — a node outside the cluster never assumes the cluster will
 //! come to it: it gossips "I want to join" to every node it knows about,
 //! on its own resend timer, and the cluster streams it until it is
@@ -7,7 +7,7 @@
 //!
 //! Why the send is the host's: the core emits no `GossipRequest` — a
 //! `Joining` node's tick drives only an already-open fetch
-//! (upstream `uvrr-core/src/replica/mod.rs` `plan_tick`), and the fetch opens
+//! (upstream `uvr-core/src/replica/mod.rs` `plan_tick`), and the fetch opens
 //! only through paths a fenced fresh boot never reaches. The core HANDLES
 //! the message on receive (`plan_gossip_request`: every node that hears
 //! it records the sender as a gossip-witness; the leader answers with the

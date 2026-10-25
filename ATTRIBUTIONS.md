@@ -51,7 +51,7 @@ were verified against the crates.io licence field for each pinned version.
 | `proptest` | 1.11.0 | MIT OR Apache-2.0 | dev-dependency; tests only, not shipped |
 
 The `vrr` dependency is the upstream `uvrr-core` crate, fetched by cargo
-from [lua-lunet/uvrr-core](https://github.com/lua-lunet/uvrr-core) at tag
+from [lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) at tag
 `v0.14.0` (lockfile commit `64ec4bb`). Its MIT licence and the upstream
 copyright (Copyright (c) 2026 Simon Massey) are verified against the
 upstream `LICENSE` and `Cargo.toml` (`license = "MIT"`) at that tag; no

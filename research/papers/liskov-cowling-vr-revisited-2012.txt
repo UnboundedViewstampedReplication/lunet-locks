@@ -6,7 +6,7 @@ authors:
 year: "2012"
 publication: "MIT-CSAIL-TR-2012-021 (MIT Computer Science and Artificial Intelligence Laboratory Technical Report)"
 handle_url: "https://dspace.mit.edu/entities/publication/80846d94-fcd3-40e6-87fb-8d91fe99a5d1"
-source_pdf: "uvrr-core v0.14.0: research/primary-sources/papers/liskov-cowling-vr-revisited-2012.pdf"
+source_pdf: "uvr-core v0.14.0: research/primary-sources/papers/liskov-cowling-vr-revisited-2012.pdf"
 source_pdf_sha256: "1b16284a0a443d08992bd0fd0f032587e34e3e81f61f1871d39a4e4a6e22cfa6"
 page_count: 14
 extracted_text_runs: 2698

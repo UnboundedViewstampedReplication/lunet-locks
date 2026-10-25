@@ -51,7 +51,7 @@ end
 local SNAPSHOT_REQUEST = "\1"
 local SNAPSHOT_RESPONSE = "\2"
 -- The core bounds a configuration's membership at MAX_MEMBERS = 16
--- (`uvrr-core/src/configuration.rs`); a snapshot carries at most that.
+-- (`uvr-core/src/configuration.rs`); a snapshot carries at most that.
 local MAX_MEMBERS = 16
 local MAX_U32 = 4294967295
 local MAX_U16 = 65535

@@ -160,7 +160,7 @@ does not take over within five seconds. Logs and node process state are kept in
 `make docker-simulation` first assembles a disposable Cargo-vendored context,
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
-`uvrr-core` source at tag `v0.14.0` into the vendor directory — and the
+`uvr-core` source at tag `v0.14.0` into the vendor directory — and the
 `ext/lunet-locks-aof` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig
@@ -247,7 +247,7 @@ snapshot refuses the wipe loudly and leaves the state in place.
 |---|---|
 | `ext/advisory_lock/src/locks.rs` | JSON lock protocol and lock state machine, and the state snapshot |
 | `ext/advisory_lock/src/state.rs` | the state seam: the lock table's eager-flush / lazy-load contract |
-| `ext/advisory_lock/src/ffi.rs` | uvrr-core adapter, C ABI, tick clock, incarnation marker, stop schedule |
+| `ext/advisory_lock/src/ffi.rs` | uvr-core adapter, C ABI, tick clock, incarnation marker, stop schedule |
 | `src/advisory_lock.tl` | Teal wrapper and owned output draining |
 | `src/cluster_config.tl` | JSONL deployment descriptor: parse, encode, genesis succession |
 | `src/admin.tl` | Admin verb decode, ADMIN peer payload, acknowledgments, dedup cache |

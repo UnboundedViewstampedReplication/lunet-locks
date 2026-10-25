@@ -58,7 +58,7 @@ local MARKER_TIMEOUT = 2
 local MARKER_TRANSITION = 3
 local MARKER_OUTBOUND = 4
 
--- The uVRR wire tags (marker-1 payload header, big-endian).
+-- The uVR wire tags (marker-1 payload header, big-endian).
 local TAG_NAMES: {number: string} = {
     [2] = "2 Prepare",
     [3] = "3 PrepareOk",
@@ -477,7 +477,7 @@ local function parse_system(buf: string): (string, integer)
     return nil, 0
 end
 
--- One uVRR wire frame: (kind, tag, era, view, slot, entry, committed)
+-- One uVR wire frame: (kind, tag, era, view, slot, entry, committed)
 -- where entry is the {discriminant, payload} string pair —
 -- {"operation", payload-json} or {"system", command} — a plain {string}
 -- array (both payloads are strings; no table union to discriminate).

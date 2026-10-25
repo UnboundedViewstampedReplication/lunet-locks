@@ -193,7 +193,7 @@ Any node can carry a **telemetry AOF** — `--telemetry-aof-dir`, falling
 back to `--aof-dir` — a `{epoch}.aof` series written through the vendored
 TigerBeetle AOF with the typed record envelope from
 `ext/lunet-locks-aof`: every record is `marker(1) | local-clock-ns(8) |
-payload`, and the marker names the subsystem — `Wire` (the raw uVRR wire
+payload`, and the marker names the subsystem — `Wire` (the raw uVR wire
 message, its serialization reused as-is), `TelemetryTimeoutDecision`,
 `TelemetryStateTransition`, or `TelemetryOutbound` (JSON). The wire
 protocol itself is untouched.
@@ -213,7 +213,7 @@ unconditionally; SIGKILL loses the last unflushed window. The active file
 rolls at `--telemetry-rollover-mib` (default 4) and the series keeps
 exactly the current file plus one closed old.
 
-Stop semantics (the uVRR termination obligations): SIGTERM/SIGINT is a
+Stop semantics (the uVR termination obligations): SIGTERM/SIGINT is a
 clean stop — the node closes the wire, writes the `stopped` marker, drains
 the AOF sink to quiescence, writes the `flushed` marker, and the next boot
 continues under the same incarnation with no resurrection. SIGKILL is the

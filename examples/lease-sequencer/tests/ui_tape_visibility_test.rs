@@ -239,7 +239,7 @@ fn a_final_record_in_a_finalized_predecessor_aborts_the_bridge() {
     );
 }
 
-/// A genuine uVRR Prepare frame carrying one lock request, wrapped in the
+/// A genuine uVR Prepare frame carrying one lock request, wrapped in the
 /// envelope record the telemetry log appends. The request's message id is
 /// the operation id the bridge matches it against.
 fn wire_record(ns: u64, request: &Request, op: OperationId) -> Vec<u8> {

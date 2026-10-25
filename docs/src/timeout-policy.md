@@ -1,6 +1,6 @@
 # The timeout policy
 
-The flavoured-timeout model (upstream `uvrr-core/src/timeout.rs`, consumed
+The flavoured-timeout model (upstream `uvr-core/src/timeout.rs`, consumed
 at tag `v0.14.0`) is a total
 function over the node's protocol conditions: given a state, a timeout
 flavour, and the host's clock event that a waiting time is exceeded, the
@@ -53,7 +53,7 @@ foreign non-agent flavour on an agent is not protocol for it either.
 ## The Sorry verdict
 
 Every `(stopping-not-flushed, *)` pair answers `sorry`, and the runbook
-statement is the whole of the opinion (`UNFLUSHED_RUNBOOK`, upstream `uvrr-core/src/timeout.rs:190`; the tool prints it under every such
+statement is the whole of the opinion (`UNFLUSHED_RUNBOOK`, upstream `uvr-core/src/timeout.rs:190`; the tool prints it under every such
 pair):
 
 > a node stopping but not flushed presents a stall the operator may

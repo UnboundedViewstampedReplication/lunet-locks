@@ -12,7 +12,7 @@ update).
   file to a byte-deterministic SVG: vertical lifelines with time flowing
   down, numbered diagonal message vectors, crash / reincarnate markers,
   dashed era separators. Black on white, serif throughout.
-- `reincarnation.trace` — the uVRR reincarnation two-era forced sequence
+- `reincarnation.trace` — the uVR reincarnation two-era forced sequence
   (unit scale): C crashes and is fenced, reincarnates as D, era 1 crosses
   `DECREMENT(C)+JOIN(D)` with D joining at weight 0 (standby), era 2 runs
   `INCREMENT(D)+LEAVE(C)` with D promoted 0→1 and C leaving at weight 0.

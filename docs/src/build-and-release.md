@@ -56,7 +56,7 @@
   image's deps stage copies the manifests and the AOF crate's zig/ tree
   only, writes empty stubs for the own crates, and compiles the whole
   dependency closure for BOTH triples (the dependency sources — the
-  `uvrr-core` git tag among them — fetch as cargo resolves); that layer
+  `uvr-core` git tag among them — fetch as cargo resolves); that layer
   survives until a member manifest changes, and
   source changes recompile only our crates above it. The sanity and
   release payloads start `FROM` that layer. `.dockerignore` carries

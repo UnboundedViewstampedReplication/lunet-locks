@@ -3,7 +3,7 @@
 `lunet-advisory-lock` is an advisory-lock service for expiring leases with
 live, reconfigurable membership. Lunet and Teal provide the TCP/UDP process;
 a small Rust adapter owns lock execution and delegates replication to
-[uvrr-core](https://github.com/lua-lunet/uvrr-core), consumed as a git
+[uvr-core](https://github.com/lua-lunet/uvr-core), consumed as a git
 dependency at tag `v0.14.0`.
 
 ## Service topology
@@ -64,5 +64,5 @@ supplied `lunet-run` is the project-local official `v0.10.0` runtime from
   mechanics.
 
 Replication mechanics, wire behavior, and safety proofs belong to
-[uvrr-core](https://github.com/lua-lunet/uvrr-core). This repository
+[uvr-core](https://github.com/lua-lunet/uvr-core). This repository
 deliberately does not duplicate them.

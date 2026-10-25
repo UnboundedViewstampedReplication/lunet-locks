@@ -1,14 +1,14 @@
-# RFC: an application protocol over uVRR
+# RFC: an application protocol over uVR
 
 ## Status
 
 This document is the specification. It defines the terms and the normative
-obligations for an application protocol carried over `uvrr-core`, and it is
+obligations for an application protocol carried over `uvr-core`, and it is
 written to be built against.
 
 ## The problem this solves
 
-`uvrr-core` orders opaque operations and nothing else. It does not model
+`uvr-core` orders opaque operations and nothing else. It does not model
 clients, sockets, retries, deduplication, forwarding, or replies (upstream
 `docs/uvrr-durability-model.md:686`); its own architecture
 decision B2 removed the VRR-2012 per-client table and made duplicate policy,
@@ -22,7 +22,7 @@ above it that it cannot know (upstream `docs/architecture.md:3,34,151`)
 application traffic. This RFC supplies both.
 
 The upstream note now names it too: `docs/uvrr-application-protocol.md`
-(carried by uvrr-core v0.14.0, landed with this document as its worked
+(carried by uvr-core v0.14.0, landed with this document as its worked
 example) adopts the same terminology and obligations 1 through 5 below, and
 states the balancer rule and the datagram shape as this document's balancer
 and datagram sections do. Two obligations this document carries are not in
@@ -36,7 +36,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHOULD, SHOULD NOT, RECOMMENDED,
 MAY and OPTIONAL are to be interpreted as described in RFC 2119.
 
 **application** — the party on the far side of a network that is unknown to
-uVRR and unknown to this service: a phone application, a browser, another
+uVR and unknown to this service: a phone application, a browser, another
 machine. An application is never referred to as a client. The service never
 holds an application identity.
 
@@ -47,7 +47,7 @@ protocol. Every node is a gateway in turn; the role is not a process, a
 binary, or a deployment unit.
 
 **host** — the distributed system that runs an application protocol over
-uVRR. A host is one or more processes and is not a single thing.
+uVR. A host is one or more processes and is not a single thing.
 
 **session** — the state a gateway holds for one application connection's
 command stream, identified by a `session_id`.
@@ -91,7 +91,7 @@ A gateway MUST satisfy all of the following.
 4. A gateway MUST remove a nexus entry before writing the command's result,
    and MUST NOT write a command's result twice. This is the at-most-once
    property and it is structural: the result is written from the nexus entry,
-   the entry is taken, uVRR commits each operation exactly once, and a crash
+   the entry is taken, uVR commits each operation exactly once, and a crash
    between the take and the write destroys the session — leaving nothing to
    write the result from. A gateway MUST NOT attempt to retransmit a result.
 5. A gateway MUST treat a timeout, a closed socket, or an I/O error as
@@ -144,7 +144,7 @@ repeat a used one.
 
 ## What the replication protocol owes the session
 
-uVRR commits each opaque operation exactly once and in one order. That is what
+uVR commits each opaque operation exactly once and in one order. That is what
 makes obligation 4 structural rather than defended: the commit is the
 commit, and the reply is a courier for it that may be lost but never
 duplicated. The gateway supplies everything the core deliberately does not —

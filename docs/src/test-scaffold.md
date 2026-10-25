@@ -216,7 +216,7 @@ tape's slot-frontier records ([the architecture](architecture.md)).
 
 ## The timeout-policy audit
 
-The flavoured-timeout model (upstream `uvrr-core/src/timeout.rs`) maps
+The flavoured-timeout model (upstream `uvr-core/src/timeout.rs`) maps
 every (state, timeout) pair to an opinion; the upstream
 `timeout-policy` tool prints the map for a pair. The audit pins the
 matcher's table in our tree as living documentation and asserts — as a

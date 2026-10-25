@@ -1,6 +1,6 @@
 #!/bin/sh
 # Assemble a disposable, self-contained legacy-Docker build context. This
-# vendors the dependency sources — cargo fetches the `uvrr-core` git tag the
+# vendors the dependency sources — cargo fetches the `uvr-core` git tag the
 # manifest names into the vendor directory — before Docker sees them, avoiding
 # BuildKit SSH secrets, host mounts, runtime source mounts, and git fetches.
 set -eu

@@ -1,8 +1,8 @@
 # lease-sequencer experiments — E1 (CSR kill/rejoin latency) and E2 (disk modes at the recovery boundary)
 
-The local experiment harness for the uVRR advisory-lock cluster, implementing
+The local experiment harness for the uVR advisory-lock cluster, implementing
 the upstream experiment design (`docs/uvrr-experiment-design.md` on
-`lua-lunet/uvrr-core`): the diskless claim under Crash-Stop-Reincarnation
+`lua-lunet/uvr-core`): the diskless claim under Crash-Stop-Reincarnation
 measured as node-kill rejoin latency (E1) against forced-flush baselines at
 the recovery boundary (E2). The decision rule governs both:
 
@@ -132,4 +132,4 @@ stale against this tree on three points:
   is no recovery nonce to recover with.
 
 This harness does not edit the upstream document; the doc PR against
-`lua-lunet/uvrr-core` should fold these three points into §1.1.
+`lua-lunet/uvr-core` should fold these three points into §1.1.

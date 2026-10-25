@@ -2,7 +2,7 @@
 
 `lunet-locks` is a runnable advisory-lock service with live, reconfigurable
 membership. It orders lock requests with
-[uvrr-core](https://github.com/lua-lunet/uvrr-core), a sans-IO
+[uvr-core](https://github.com/lua-lunet/uvr-core), a sans-IO
 Viewstamped-Replication-Revisited core written in Rust, serves
 newline-delimited JSON over TCP, and uses expiring leases rather than
 mandatory locking. A small Rust adapter drives the core and owns the lock
@@ -22,7 +22,7 @@ runs the core's non-stop overlap path whenever a pivot exists for the
 leader; otherwise it takes the stop-the-world fallback, a latency outcome,
 never an error.
 
-Termination follows the uVRR termination obligations. A graceful stop —
+Termination follows the uVR termination obligations. A graceful stop —
 SIGTERM or SIGINT on the embedded-sequencer hosts, `lunet_lock_node_stop`
 through the C ABI — closes the wire before any marker write, writes the
 `stopped` marker, drains the committed-transition sink to quiescence, and
@@ -124,6 +124,6 @@ heartbeat/commit records into a hash-chained, checksum-validated
 no copyleft obligation on the combined work; the pinned release's
 `LICENSE` is Apache-2.0. For telemetry alone this is overkill — it is
 built for full disaster recovery of a database — and it is incubated here
-because downstream uvrr-core applications will want exactly this
+because downstream uvr-core applications will want exactly this
 standby/DR shape. Full system description, attribution, and the licence
 facts: [`ext/lunet-locks-aof/AOF.md`](ext/lunet-locks-aof/AOF.md).

@@ -502,7 +502,7 @@ end
 
 -- The graceful stop, run ON the reference runtime's teardown machinery:
 -- the on_stop hook is the trigger, this FFI call is the implementation
--- (the uVRR termination obligations host-side). The wire closes BEFORE
+-- (the uVR termination obligations host-side). The wire closes BEFORE
 -- any marker write, then the `stopped` marker, the sink drain to
 -- quiescence, and the `flushed` marker, in the contract's §2 write order.
 -- Synchronous and idempotent: a second call reports OK without

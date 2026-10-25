@@ -62,14 +62,14 @@ poppler on `PATH`, and nothing else: no pip packages, no network.
 
 ```sh
 python3 research/papers/tools/linearlatex.py \
-  ext/uvrr-core/research/primary-sources/papers/PAPER.pdf \
+  ext/uvr-core/research/primary-sources/papers/PAPER.pdf \
   -o research/papers/PAPER.txt \
   --title "Paper Title" \
   --authors "First Author" --authors "Second Author" \
   --year 2012 \
   --publication "MIT-CSAIL-TR-2012-021" \
   --url "https://dspace.mit.edu/entities/publication/UUID" \
-  --pdf-label "ext/uvrr-core/research/primary-sources/papers/PAPER.pdf" \
+  --pdf-label "ext/uvr-core/research/primary-sources/papers/PAPER.pdf" \
   --extract-date YYYY-MM-DD \
   --abstract "One short paragraph." \
   --tags "tag-one" --tags "tag-two"
@@ -117,6 +117,6 @@ authority.
 
 `research/papers/liskov-cowling-vr-revisited-2012.txt` was produced from the
 submodule's copy of Liskov & Cowling, *Viewstamped Replication Revisited*
-(MIT-CSAIL-TR-2012-021). The PDF lives in the `ext/uvrr-core` submodule and is
+(MIT-CSAIL-TR-2012-021). The PDF lives in the `ext/uvr-core` submodule and is
 not modified; the `.txt` and the tool live in the main repo under
 `research/papers/` because the submodule is not this repository's to write to.

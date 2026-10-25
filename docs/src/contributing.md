@@ -28,7 +28,7 @@ make test     # the same gate under its validation name
 Teal sources are formatted with Cerulean (`make fmt` formats in place,
 `make check` rejects unformatted code); `make hooks` enables the
 pre-commit formatting guard once after clone. Changes to the native
-adapter or its `uvrr-core` git dependency must additionally pass the Rust
+adapter or its `uvr-core` git dependency must additionally pass the Rust
 gates (`make ext-test`: `cargo fmt`, `clippy` with warnings denied, and
 `cargo test`), which `make build` runs.
 
@@ -41,10 +41,10 @@ contemporaneous commentary do not belong in the docs tree.
 
 ## Upstream engagement
 
-The replication core is the `uvrr-core` git dependency (tag `v0.14.0`). A
+The replication core is the `uvr-core` git dependency (tag `v0.14.0`). A
 serious correctness, safety, or replication bug found in that crate is a
 stop-and-report issue: file the issue against
-[lua-lunet/uvrr-core](https://github.com/lua-lunet/uvrr-core) and surface
+[lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) and surface
 it to the coordinator before changing the adapter or re-pinning the
 dependency; bugs in dependencies or derived code are reported to this
 project first, then upstreamed to both communities (see the repo root's

@@ -2,7 +2,7 @@
 name = "lease-sequencer"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96" # uvrr-core's floor; let-chains in src/main.rs are older news
+rust-version = "1.96" # uvr-core's floor; let-chains in src/main.rs are older news
 license = "Apache-2.0"
 
 # The test target: the integration tests link the pure modules
@@ -18,7 +18,7 @@ lunet-advisory-lock = { path = "../../ext/advisory_lock" }
 # The vendored TigerBeetle AOF: the standby's commit/heartbeat
 # stream rides the real TB-format write-behind log through its Zig C ABI.
 tbio-core = { path = "../../ext/lunet-locks-aof" }
-vrr = { package = "uvrr-core", git = "https://github.com/lua-lunet/uvrr-core.git", tag = "v0.16.0", features = ["locks"] }
+vrr = { package = "uvrr-core", git = "https://github.com/lua-lunet/uvr-core.git", tag = "v0.16.0", features = ["locks"] }
 serde_json = "1"
 # The run-state snapshot archives (the snapshot rule): the check tool
 # reads `snapshot_run.lua`'s gzip tars transparently next to raw run dirs.

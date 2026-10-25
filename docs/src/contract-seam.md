@@ -104,7 +104,7 @@ rarely carries a large backlog, and for logging.
 
 ## The division of labour
 
-**The experimental side** (the advisory-locks demo in `uvrr-core`) ships the
+**The experimental side** (the advisory-locks demo in `uvr-core`) ships the
 machinery with the least environment it can get away with:
 
 - trivial `Disk` and `StateStore` implementations — plain files, no AOF, no
@@ -135,7 +135,7 @@ experimental scaffolding.
 
 ## The consumption shape
 
-This repository consumes `uvrr-core` as a plain git-tag dependency —
+This repository consumes `uvr-core` as a plain git-tag dependency —
 `vrr = { package = "uvrr-core", git = "…", tag = "…" }`. There is no
 submodule and no `[patch]` override: the tag in the manifest is the code that
 builds, and a version bump is a one-line manifest diff that review sees as a

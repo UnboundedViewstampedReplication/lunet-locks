@@ -86,7 +86,7 @@ the Teal service layer *after* a request has been committed and applied
 (i.e. downstream of the code that turns `Node:request()` /
 `Node:receive()` / `Node:idle()` results into client replies) — never inside
 `src/advisory_lock.tl`'s FFI boundary, and never inside the vendored
-uvrr-core submodule itself.
+uvr-core submodule itself.
 
 **Core boundary**: telemetry only observes already-committed outputs; it
 needs nothing from the core beyond what the adapter surface already
