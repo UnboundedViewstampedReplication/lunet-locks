@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   setup-matrix:
+    timeout-minutes: 20
     name: Setup build matrix
     runs-on: ubuntu-24.04
     outputs:
@@ -46,6 +47,7 @@ jobs:
           fi
 
   test:
+    timeout-minutes: 25
     name: ${{ matrix.target_key }}
     needs: setup-matrix
     runs-on: ${{ matrix.os }}
@@ -162,6 +164,7 @@ jobs:
   # (lock_feed included) ride the `test` job's `make test` via the Makefile's
   # ext/ext-check/ext-test targets — no separate job for them.
   console-check:
+    timeout-minutes: 20
     name: Console static gate
     runs-on: ubuntu-24.04
     steps:
@@ -240,6 +243,7 @@ jobs:
   # release-* artifacts, and creates the GitHub release with all three
   # platform archives attached.
   publish-release:
+    timeout-minutes: 25
     name: Publish release
     if: github.ref_type == 'tag'
     needs: [test, docker-simulation]
