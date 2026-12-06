@@ -14,7 +14,7 @@ try {
         $bin = Join-Path $root 'six-seven-server.exe'
     }
     if (-not (Test-Path $bin)) { throw "Missing $bin" }
-    if (-not (Test-Path (Join-Path $root 'paxe.dll'))) { throw 'Missing packaged paxe.dll' }
+    if (-not $sourceTree -and -not (Test-Path (Join-Path $root 'paxe.dll'))) { throw 'Missing packaged paxe.dll' }
     $log = Join-Path $root '.tmp/logs/windows-paxe'
     New-Item -ItemType Directory -Force -Path $log | Out-Null
     $a = Start-Process $bin -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $log 'a.out') -RedirectStandardError (Join-Path $log 'a.err') -ArgumentList '--id','100','--stomp','127.0.0.1:26167','--paxe','127.0.0.1:26100','--peer-id','200','--peer','127.0.0.1:26200','--key',('6767' * 16)
