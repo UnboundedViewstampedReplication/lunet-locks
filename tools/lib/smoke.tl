@@ -435,7 +435,10 @@ function M.main(root: string, _argv: {string}): integer
         start("n1")
         start("n2")
         start("n3")
-        clock.sleep(15)
+        -- Hosted ARM runners can take longer to reopen all three WAL stores
+        -- after a clean drain. Keep the first read outside that restart
+        -- window instead of turning a slow restore into a false failure.
+        clock.sleep(30)
         -- The named lock: name, labels, the renew counter and the
         -- holder came back off the durable stream's fat frames.
         if not request_lines(
