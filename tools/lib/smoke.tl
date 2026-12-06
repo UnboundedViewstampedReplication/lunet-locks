@@ -159,7 +159,11 @@ local function wait_membership_era(
     local deadline = clock.now_ms() + 120000
     while clock.now_ms() < deadline do
         local evidence = logs.files_for_all(work, {"n1", "n2", "n3", "n4"})
-        if logs.count(logs.grep(evidence, marker), "members=" .. tostring(members)) >= members then
+        if
+            logs.count(
+                logs.grep(evidence, marker), "members=" .. tostring(members)
+            ) >= members
+        then
             return true
         end
         clock.sleep(1)
