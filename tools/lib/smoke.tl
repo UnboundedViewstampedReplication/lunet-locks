@@ -145,6 +145,35 @@ local function drive_admin(
     return false
 end
 
+-- An accepted admin reply means that the leader admitted the request to its
+-- transition pipeline; it does not mean that every replica has installed the
+-- resulting membership yet.  The hosted ARM runner is fast enough to expose
+-- that distinction.  Wait for the committed snapshot before issuing the next
+-- transition instead of relying on a fixed sleep.
+local function wait_membership_era(
+    work: string, era: integer, members: integer
+): boolean
+    local marker = "advisory-lock membership snapshot adopted era="
+        .. tostring(era)
+        .. " slot="
+    local deadline = clock.now_ms() + 120000
+    while clock.now_ms() < deadline do
+        local evidence = logs.files_for_all(work, {"n1", "n2", "n3", "n4"})
+        if logs.count(logs.grep(evidence, marker), "members=" .. tostring(members)) >= members then
+            return true
+        end
+        clock.sleep(1)
+    end
+    io.stderr:write(
+        "lunet smoke: membership era "
+            .. tostring(era)
+            .. " was not adopted by all "
+            .. tostring(members)
+            .. " replicas within the deadline\n"
+    )
+    return false
+end
+
 local function stop_process(p: proc.Process)
     proc.stop(p, 1000)
 end
@@ -585,6 +614,9 @@ function M.main(root: string, _argv: {string}): integer
             "a"
         )
         local _join_ok = join_ok -- observational stage; the stream is the record
+        if not wait_membership_era(work, 2, 4) then
+            fail("the join era did not converge")
+        end
         local join_start_raw = fs.read_all(fs.join(work, "join.start"))
         local t_join_start = tonumber(join_start_raw) as integer
         local join_done_raw = fs.read_all(fs.join(work, "join.done"))
@@ -600,6 +632,9 @@ function M.main(root: string, _argv: {string}): integer
             "b"
         )
         local _inc_ok = inc_ok
+        if not wait_membership_era(work, 3, 4) then
+            fail("the increment era did not converge")
+        end
         local inc_start_raw = fs.read_all(fs.join(work, "increment.start"))
         local t_inc_start = tonumber(inc_start_raw) as integer
         local inc_done = fs.read_all(fs.join(work, "increment.done"))
@@ -615,6 +650,9 @@ function M.main(root: string, _argv: {string}): integer
             "c"
         )
         local _dec_ok = dec_ok
+        if not wait_membership_era(work, 4, 4) then
+            fail("the decrement era did not converge")
+        end
         local dec_start_raw = fs.read_all(fs.join(work, "decrement.start"))
         local t_dec_start = tonumber(dec_start_raw) as integer
         local dec_done = fs.read_all(fs.join(work, "decrement.done"))
@@ -630,6 +668,9 @@ function M.main(root: string, _argv: {string}): integer
             "d"
         )
         local _leave_ok = leave_ok
+        if not wait_membership_era(work, 5, 3) then
+            fail("the leave era did not converge")
+        end
         local leave_start_raw = fs.read_all(fs.join(work, "leave.start"))
         local t_leave_start = tonumber(leave_start_raw) as integer
         local leave_done_raw = fs.read_all(fs.join(work, "leave.done"))
