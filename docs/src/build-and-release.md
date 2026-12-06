@@ -113,7 +113,7 @@ and the two image assemblies. Each image is
 `lunet-locks:<tag>-amd64` / `lunet-locks:<tag>-arm64` (docker reference
 names carry no slash in the tag, so per-arch images get the arch
 suffix; the aggregate multi-arch manifest carries the plain tag) and
-both carry the Lunet v0.10.0 runtime, the Cyan service tree, both
+both carry the Lunet v0.21.6 runtime, the Cyan service tree, both
 adapter cdylib shapes, and the lease-sequencer node binary in both
 shapes (the entrypoint defaults to the prod cdylib; one node swaps to
 the flight-recorder cdylib via `LUNET_ADVISORY_LOCK_LIB` plus

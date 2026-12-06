@@ -28,8 +28,8 @@ must be unique, endpoints must be literal IPv4 `host:port` values, and
 live cluster is appended after the genesis lines with `"genesis":false`;
 running processes never reload the file — live membership changes travel
 through the admin verbs and the peer broadcast, not through the file. The
-supplied `lunet-run` is the project-local official `v0.10.0` runtime from
-`.lunet/v0.10.0/`, not a binary from `PATH`.
+supplied `lunet-run` is the project-local official `v0.21.6` runtime from
+`.lunet/v0.21.6/`, not a binary from `PATH`.
 
 - [Architecture](architecture.md) describes client forwarding, live
   reconfiguration, reincarnation on restart, and operational boundaries.

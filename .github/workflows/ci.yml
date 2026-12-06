@@ -9,10 +9,16 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   push:
     branches: [main]
     tags:
       - 'v*'
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
 
 permissions:
   contents: write # publish-release creates GitHub releases on v* tags
@@ -25,6 +31,7 @@ concurrency:
 
 jobs:
   setup-matrix:
+    timeout-minutes: 10
     name: Setup build matrix
     runs-on: ubuntu-24.04
     outputs:
@@ -46,6 +53,7 @@ jobs:
           fi
 
   test:
+    timeout-minutes: 30
     name: ${{ matrix.target_key }}
     needs: setup-matrix
     runs-on: ${{ matrix.os }}
@@ -156,12 +164,47 @@ jobs:
           name: release-${{ matrix.target_key }}
           path: lunet-locks-${{ matrix.target_key }}.tar.gz
           retention-days: 5
+
+  windows:
+    name: windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.96
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            ext\paxe-core\target
+            ext\advisory_lock\target
+          key: windows-cargo-${{ hashFiles('ext/paxe-core/Cargo.lock', 'ext/advisory_lock/Cargo.toml', '.gitmodules') }}
+          restore-keys: windows-cargo-
+      - name: Build and test Windows native artifacts
+        shell: pwsh
+        run: .\windows\test.ps1
+      - name: Package Windows release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: .\windows\package.ps1
+      - name: Upload Windows release archive
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: lunet-locks-windows-amd64.zip
+          retention-days: 5
   # The console's static gate: shellcheck + the SPA's tsc --noEmit type gate
   # + the tooling's Teal check. Platform-independent, so one lane on the fast
   # Linux image gates every PR; no runtime services needed. The ext crates
   # (lock_feed included) ride the `test` job's `make test` via the Makefile's
   # ext/ext-check/ext-test targets — no separate job for them.
   console-check:
+    timeout-minutes: 15
     name: Console static gate
     runs-on: ubuntu-24.04
     steps:
@@ -240,9 +283,10 @@ jobs:
   # release-* artifacts, and creates the GitHub release with all three
   # platform archives attached.
   publish-release:
+    timeout-minutes: 15
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [test, docker-simulation]
+    needs: [test, windows, docker-simulation]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -262,6 +306,10 @@ jobs:
               exit 1
             }
           done
+          test -f release-assets/lunet-locks-windows-amd64.zip || {
+            echo "missing release asset: lunet-locks-windows-amd64.zip" >&2
+            exit 1
+          }
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -270,3 +318,4 @@ jobs:
             release-assets/lunet-locks-linux-amd64.tar.gz
             release-assets/lunet-locks-linux-arm64.tar.gz
             release-assets/lunet-locks-macos.tar.gz
+            release-assets/lunet-locks-windows-amd64.zip

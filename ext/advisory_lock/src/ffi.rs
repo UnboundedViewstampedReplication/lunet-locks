@@ -891,6 +891,7 @@ fn default_state_store(disk: &Arc<dyn Disk>, state: &str) -> Box<dyn StateStore>
     Box::new(FileStateStore::new_on(Arc::clone(disk), Path::new(state)))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn wal_state_store(state: &str) -> Box<dyn StateStore> {
     let mut os = PathBuf::from(state).into_os_string();
     os.push(".wal");
@@ -923,6 +924,13 @@ fn wal_state_store(state: &str) -> Box<dyn StateStore> {
             Box::new(FileStateStore::new_on(std_disk(), Path::new(state)))
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn wal_state_store(state: &str) -> Box<dyn StateStore> {
+    // The vendored tbio AOF engine is POSIX-only. Windows keeps the durable
+    // file-state backend and explicitly declines the WAL backend.
+    Box::new(FileStateStore::new_on(std_disk(), Path::new(state)))
 }
 
 fn default_commit_hook() -> Arc<Mutex<dyn CommitHook>> {

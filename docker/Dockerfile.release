@@ -1,6 +1,6 @@
 # The release image: built for the daemon's own architecture by the
 # classic builder, carrying everything a node needs: the pinned Lunet
-# v0.10.0 runtime, the Cyan service tree, the prebuilt adapter cdylib in
+# v0.21.6 runtime, the Cyan service tree, the prebuilt adapter cdylib in
 # BOTH shapes (prod and flight-recorder — swappable per node via the
 # LUNET_ADVISORY_LOCK_LIB environment), and the release lease-sequencer
 # binaries for the rig. The context is the staging directory the release
@@ -15,14 +15,14 @@
 ARG BASE_IMAGE=debian:bookworm-slim
 FROM ${BASE_IMAGE}
 
-ARG LUNET_VERSION=v0.10.0
+ARG LUNET_VERSION=v0.21.6
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl libgcc-s1 libluajit-5.1-2 libstdc++6 libuv1 chrony tcpdump iperf3 netcat-openbsd procps \
     && rm -rf /var/lib/apt/lists/* \
     && case "$(dpkg --print-architecture)" in \
-        amd64) archive=lunet-linux-amd64.tar.gz; sha=979acc8669d644fd2276d328016f7a54916b444b652452abd6cd16fcbbe8ba94 ;; \
-        arm64) archive=lunet-linux-arm64.tar.gz; sha=e651a9d7b75a53be631a74f5f7fffd332f8a2f3e388170385686369fe0c51d3f ;; \
+        amd64) archive=lunet-linux-amd64.tar.gz; sha=371a21c881f1c671e40dc3fe8af55af4b273bbb1a986acebf193afe910fbdfcd ;; \
+        arm64) archive=lunet-linux-arm64.tar.gz; sha=805f8847a1206224953fc9b7befddbd893f128d246c42eafa440624874a5deb3 ;; \
         *) echo "unsupported Linux architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac \
     && curl --fail --location --retry 3 "https://github.com/lua-lunet/lunet/releases/download/${LUNET_VERSION}/${archive}" --output /tmp/lunet.tar.gz \

@@ -131,11 +131,15 @@ end
 local function load_native(): Native
     local path = os.getenv("LUNET_ADVISORY_LOCK_LIB")
     if path == nil or path == "" then
-        local suffix = ffi.os == "OSX" and "dylib" or "so"
+        local windows = ffi.os == "Windows"
+        local suffix = windows and "dll" or (ffi.os == "OSX" and "dylib" or "so")
+        local prefix = windows and "" or "lib"
         local source = (debug.getinfo(1, "S") as DebugInfo).source
         local dir = source:match("^@(.+)/[^/]+$") or "."
         path = dir
-            .. "/../ext/advisory_lock/target/release/liblunet_advisory_lock."
+            .. "/../ext/advisory_lock/target/release/"
+            .. prefix
+            .. "lunet_advisory_lock."
             .. suffix
     end
     return ffi.load(path) as Native

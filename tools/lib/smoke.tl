@@ -5,7 +5,7 @@
 -- leave) under an uninterrupted lock stream, and close with the stop
 -- contract: every TERM'd replica exits 0 through the drain point with a
 -- flushed marker. The runtime is the project-local pinned Lunet
--- v0.10.0 release, never a host `lunet-run` from PATH.
+-- v0.21.6 release, never a host `lunet-run` from PATH.
 
 local client = require("tools.lib.client")
 local clock = require("tools.lib.clock")
@@ -171,7 +171,7 @@ local function window_stats(path: string, t_a: integer, t_b: integer): integer, 
 end
 
 function M.main(root: string, _argv: {string}): integer
-    local run = os.getenv("LUNET_RUN") or fs.join(root, ".lunet/v0.10.0/lunet-run")
+    local run = os.getenv("LUNET_RUN") or fs.join(root, ".lunet/v0.21.6/lunet-run")
     local cyan = os.getenv("CYAN") or fs.join(root, ".rocks/bin/cyan")
 
     if
@@ -261,7 +261,7 @@ function M.main(root: string, _argv: {string}): integer
     local body = function(): integer
         if not fs.exists(run) then
             fail(
-                "missing project-local Lunet v0.10.0 runtime at "
+                "missing project-local Lunet v0.21.6 runtime at "
                     .. run
                     .. "; run make lunet-runtime"
             )

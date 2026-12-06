@@ -43,7 +43,7 @@
 
 -- The deliberate-stop exit code the runtime reports at shutdown: 1 is the
 -- "no clean stop ran" default; only the signal bridge (below — TERM, INT,
--- and QUIT) records 0 at the moment it hands the process to the v0.10.0
+-- and QUIT) records 0 at the moment it hands the process to the v0.21.6
 -- stop contract.
 global __lunet_exit_code: integer = 1
 
@@ -89,7 +89,7 @@ local DISCOVERY_DEADLINE_TICKS = 1500
 local WRITE_BEHIND_MS = 500
 -- The WAL snapshot store's steady tick (docs/src/wal-snapshot.md): the
 -- changed set rides the store's tick path on this cadence, completions
--- drained either side. The choice, stated: the pinned Lunet v0.10.0
+    -- drained either side. The choice, stated: the pinned Lunet v0.21.6
 -- runtime exposes no raw-fd polling surface (lunet.sleep/spawn/stop/
 -- on_stop only), so there is no uv_poll seat for the Linux eventfd —
 -- completions are reaped ON THE TICK, which is also the submit cadence:
@@ -384,7 +384,7 @@ local function main(options: Options)
     end
     own_id = node:own_id()
     log_membership(membership_log)
-    -- The v0.10.0 stop contract's drain point, wired to the reference
+    -- The v0.21.6 stop contract's drain point, wired to the reference
     -- runtime's teardown machinery: the on_stop hook runs exactly once,
     -- synchronous only, and the hosted node's graceful stop (wire close,
     -- `stopped` marker, sink drain, `flushed` marker) executes there. No
@@ -1644,7 +1644,7 @@ local function main(options: Options)
     lunet.spawn(discovery_loop)
     lunet.spawn(write_behind_loop)
     lunet.spawn(state_tick_loop)
-    -- The supported v0.10.0 signal bridge (the runtime's own mechanics,
+    -- The supported v0.21.6 signal bridge (the runtime's own mechanics,
     -- not a private handler): arming a one-shot watcher overrides the
     -- default signal disposition, the first matching signal resumes that
     -- coroutine, and the process hands itself to the stop contract — the
