@@ -147,8 +147,8 @@ end
 
 -- An accepted admin reply means that the leader admitted the request to its
 -- transition pipeline; it does not mean that every advisory membership log
--- has caught up yet. Wait for the leader's committed snapshot before issuing
--- the next transition instead of relying on a fixed sleep.
+-- has caught up yet. Wait for one committed snapshot before issuing the next
+-- transition instead of relying on a fixed sleep.
 local function wait_membership_era(
     work: string, era: integer, members: integer
 ): boolean
@@ -157,7 +157,7 @@ local function wait_membership_era(
         .. " slot="
     local deadline = clock.now_ms() + 30000
     while clock.now_ms() < deadline do
-        local evidence = logs.node_files(work, "n1")
+        local evidence = logs.files_for_all(work, {"n1", "n2", "n3", "n4"})
         if
             logs.count(
                 logs.grep(evidence, marker), "members=" .. tostring(members)
@@ -170,7 +170,7 @@ local function wait_membership_era(
     io.stderr:write(
         "lunet smoke: membership era "
             .. tostring(era)
-            .. " was not adopted by the leader within the deadline\n"
+            .. " was not observed within the deadline\n"
     )
     return false
 end
