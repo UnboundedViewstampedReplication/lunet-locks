@@ -89,7 +89,7 @@ local DISCOVERY_DEADLINE_TICKS = 1500
 local WRITE_BEHIND_MS = 500
 -- The WAL snapshot store's steady tick (docs/src/wal-snapshot.md): the
 -- changed set rides the store's tick path on this cadence, completions
-    -- drained either side. The choice, stated: the pinned Lunet v0.21.6
+-- drained either side. The choice, stated: the pinned Lunet v0.21.6
 -- runtime exposes no raw-fd polling surface (lunet.sleep/spawn/stop/
 -- on_stop only), so there is no uv_poll seat for the Linux eventfd —
 -- completions are reaped ON THE TICK, which is also the submit cadence:
