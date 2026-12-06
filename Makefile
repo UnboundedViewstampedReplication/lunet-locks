@@ -5,7 +5,7 @@ LUAROCKS   ?= luarocks --lua-version=5.1 --lua-dir=$(LUAJIT_DIR) --tree=.rocks
 CYAN       ?= .rocks/bin/cyan
 TESTED     ?= .rocks/bin/tested
 CERU       ?= .rocks/bin/ceru
-LUNET_VERSION := v0.10.0
+LUNET_VERSION := v0.21.6
 LUNET_ROOT := .lunet/$(LUNET_VERSION)
 LUNET_RUN := $(LUNET_ROOT)/lunet-run
 LUNET_OS := $(shell uname -s)
@@ -13,15 +13,15 @@ LUNET_ARCH := $(shell uname -m)
 
 ifeq ($(LUNET_OS),Darwin)
 LUNET_ARCHIVE := lunet-macos.tar.gz
-LUNET_SHA256 := 8880dd6d0caf600760379e1476d1dc6343a5214938f37118c5588d533fef50a9
+LUNET_SHA256 := cabc84f6455b92ee4d52504e85b7d67f23aad8566c1a8952deada6e1822699aa
 else ifeq ($(LUNET_OS)-$(LUNET_ARCH),Linux-x86_64)
 LUNET_ARCHIVE := lunet-linux-amd64.tar.gz
-LUNET_SHA256 := 979acc8669d644fd2276d328016f7a54916b444b652452abd6cd16fcbbe8ba94
+LUNET_SHA256 := 371a21c881f1c671e40dc3fe8af55af4b273bbb1a986acebf193afe910fbdfcd
 else ifeq ($(LUNET_OS)-$(LUNET_ARCH),Linux-aarch64)
 LUNET_ARCHIVE := lunet-linux-arm64.tar.gz
-LUNET_SHA256 := e651a9d7b75a53be631a74f5f7fffd332f8a2f3e388170385686369fe0c51d3f
+LUNET_SHA256 := 805f8847a1206224953fc9b7befddbd893f128d246c42eafa440624874a5deb3
 else
-$(error Unsupported Lunet runtime platform $(LUNET_OS)/$(LUNET_ARCH); v0.10.0 ships macOS, Linux amd64, and Linux arm64 archives)
+$(error Unsupported Lunet runtime platform $(LUNET_OS)/$(LUNET_ARCH); v0.21.6 ships macOS, Linux amd64, and Linux arm64 archives; use windows/package.ps1 on Windows)
 endif
 
 LUNET_URL := https://github.com/lua-lunet/lunet/releases/download/$(LUNET_VERSION)/$(LUNET_ARCHIVE)

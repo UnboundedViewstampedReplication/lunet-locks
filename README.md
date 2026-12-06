@@ -38,8 +38,8 @@ Run a three-replica smoke test with the project-local Lunet runtime:
 make smoke
 ```
 
-The command fetches the official Lunet `v0.10.0` release into
-`.lunet/v0.10.0/`. The smoke covers acquire, GET, contention, RELEASE,
+The command fetches the official Lunet `v0.21.6` release into
+`.lunet/v0.21.6/`. The smoke covers acquire, GET, contention, RELEASE,
 reacquisition, and lease-expiry takeover; it restarts one replica against
 the live quorum — a dirty restart and a reincarnation — and then runs a
 live-reconfiguration stage in which a fourth replica joins at weight 0, is
@@ -48,6 +48,13 @@ acquiring, renewing, releasing, and reading a lock without interruption.
 
 See the [documentation](docs/src/index.md) for the deployment descriptor,
 the client and admin protocols, and operational limits.
+
+## Windows
+
+Windows builds, packaging, and the two-node PAXE smoke are documented in
+[`windows/README.md`](windows/README.md). The release includes the official
+Lunet `v0.21.6` Windows runtime and uses the durable file-state backend;
+the vendored AOF/WAL backend remains Unix-only.
 
 ## Testing On Cloud
 

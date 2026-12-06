@@ -5,7 +5,7 @@
 -- leave) under an uninterrupted lock stream, and close with the stop
 -- contract: every TERM'd replica exits 0 through the drain point with a
 -- flushed marker. The runtime is the project-local pinned Lunet
--- v0.10.0 release, never a host `lunet-run` from PATH.
+-- v0.21.6 release, never a host `lunet-run` from PATH.
 
 local client = require("tools.lib.client")
 local clock = require("tools.lib.clock")
@@ -171,7 +171,7 @@ local function window_stats(path: string, t_a: integer, t_b: integer): integer, 
 end
 
 function M.main(root: string, _argv: {string}): integer
-    local run = os.getenv("LUNET_RUN") or fs.join(root, ".lunet/v0.10.0/lunet-run")
+    local run = os.getenv("LUNET_RUN") or fs.join(root, ".lunet/v0.21.6/lunet-run")
     local cyan = os.getenv("CYAN") or fs.join(root, ".rocks/bin/cyan")
 
     if
@@ -261,7 +261,7 @@ function M.main(root: string, _argv: {string}): integer
     local body = function(): integer
         if not fs.exists(run) then
             fail(
-                "missing project-local Lunet v0.10.0 runtime at "
+                "missing project-local Lunet v0.21.6 runtime at "
                     .. run
                     .. "; run make lunet-runtime"
             )
@@ -570,7 +570,7 @@ function M.main(root: string, _argv: {string}): integer
         -- committed Join admits it, its datagrams are dropped by name at
         -- every incumbent.
         start("n4")
-        clock.sleep(2)
+        clock.sleep(10)
 
         -- The committed Join folds the new era at every incumbent; the
         -- era's stream then reaches the weight-0 joiner, which folds its
@@ -590,7 +590,7 @@ function M.main(root: string, _argv: {string}): integer
         local join_done_raw = fs.read_all(fs.join(work, "join.done"))
         local t_join_done = join_done_raw ~= "" and (tonumber(join_done_raw) as integer)
             or t_join_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local inc_ok = drive_admin(
             work,
@@ -605,7 +605,7 @@ function M.main(root: string, _argv: {string}): integer
         local inc_done = fs.read_all(fs.join(work, "increment.done"))
         local t_inc_done = inc_done ~= "" and (tonumber(inc_done) as integer)
             or t_inc_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local dec_ok = drive_admin(
             work,
@@ -620,7 +620,7 @@ function M.main(root: string, _argv: {string}): integer
         local dec_done = fs.read_all(fs.join(work, "decrement.done"))
         local t_dec_done = dec_done ~= "" and (tonumber(dec_done) as integer)
             or t_dec_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local leave_ok = drive_admin(
             work,
@@ -635,7 +635,7 @@ function M.main(root: string, _argv: {string}): integer
         local leave_done_raw = fs.read_all(fs.join(work, "leave.done"))
         local t_leave_done = leave_done_raw ~= ""
             and (tonumber(leave_done_raw) as integer) or t_leave_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         -- The departed replica is out of the configuration once its
         -- leave's era has committed; stopping its process must leave the

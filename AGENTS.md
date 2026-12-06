@@ -185,7 +185,8 @@ The currently pinned surprises are:
   `LICENSE`), runs the Docker simulation, and then the `publish-release` job
   creates the GitHub release with
   `lunet-locks-{linux-amd64,linux-arm64,macos}.tar.gz`.
-- No Windows asset: the Lua native loader has no `.dll` suffix handling.
+- Windows publishes a PAXE demo and advisory-lock DLL; the AOF/WAL backend is
+  Unix-only and Windows uses the durable file-state backend.
 - Verify an archive with `make package-verify` (extracts it and runs the full
   three-replica smoke against the packaged tree using the pinned runtime).
 
