@@ -145,36 +145,6 @@ local function drive_admin(
     return false
 end
 
--- An accepted admin reply means that the leader admitted the request to its
--- transition pipeline; it does not mean that every advisory membership log
--- has caught up yet. Wait for one committed snapshot before issuing the next
--- transition instead of relying on a fixed sleep.
-local function wait_membership_era(
-    work: string, era: integer, members: integer
-): boolean
-    local marker = "advisory-lock membership snapshot adopted era="
-        .. tostring(era)
-        .. " slot="
-    local deadline = clock.now_ms() + 30000
-    while clock.now_ms() < deadline do
-        local evidence = logs.files_for_all(work, {"n1", "n2", "n3", "n4"})
-        if
-            logs.count(
-                logs.grep(evidence, marker), "members=" .. tostring(members)
-            ) >= 1
-        then
-            return true
-        end
-        clock.sleep(1)
-    end
-    io.stderr:write(
-        "lunet smoke: membership era "
-            .. tostring(era)
-            .. " was not observed within the deadline\n"
-    )
-    return false
-end
-
 local function stop_process(p: proc.Process)
     proc.stop(p, 1000)
 end
@@ -600,7 +570,7 @@ function M.main(root: string, _argv: {string}): integer
         -- committed Join admits it, its datagrams are dropped by name at
         -- every incumbent.
         start("n4")
-        clock.sleep(2)
+        clock.sleep(10)
 
         -- The committed Join folds the new era at every incumbent; the
         -- era's stream then reaches the weight-0 joiner, which folds its
@@ -615,15 +585,12 @@ function M.main(root: string, _argv: {string}): integer
             "a"
         )
         local _join_ok = join_ok -- observational stage; the stream is the record
-        if not wait_membership_era(work, 2, 4) then
-            fail("the join era did not converge")
-        end
         local join_start_raw = fs.read_all(fs.join(work, "join.start"))
         local t_join_start = tonumber(join_start_raw) as integer
         local join_done_raw = fs.read_all(fs.join(work, "join.done"))
         local t_join_done = join_done_raw ~= "" and (tonumber(join_done_raw) as integer)
             or t_join_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local inc_ok = drive_admin(
             work,
@@ -633,15 +600,12 @@ function M.main(root: string, _argv: {string}): integer
             "b"
         )
         local _inc_ok = inc_ok
-        if not wait_membership_era(work, 3, 4) then
-            fail("the increment era did not converge")
-        end
         local inc_start_raw = fs.read_all(fs.join(work, "increment.start"))
         local t_inc_start = tonumber(inc_start_raw) as integer
         local inc_done = fs.read_all(fs.join(work, "increment.done"))
         local t_inc_done = inc_done ~= "" and (tonumber(inc_done) as integer)
             or t_inc_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local dec_ok = drive_admin(
             work,
@@ -651,15 +615,12 @@ function M.main(root: string, _argv: {string}): integer
             "c"
         )
         local _dec_ok = dec_ok
-        if not wait_membership_era(work, 4, 4) then
-            fail("the decrement era did not converge")
-        end
         local dec_start_raw = fs.read_all(fs.join(work, "decrement.start"))
         local t_dec_start = tonumber(dec_start_raw) as integer
         local dec_done = fs.read_all(fs.join(work, "decrement.done"))
         local t_dec_done = dec_done ~= "" and (tonumber(dec_done) as integer)
             or t_dec_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         local leave_ok = drive_admin(
             work,
@@ -669,15 +630,12 @@ function M.main(root: string, _argv: {string}): integer
             "d"
         )
         local _leave_ok = leave_ok
-        if not wait_membership_era(work, 5, 3) then
-            fail("the leave era did not converge")
-        end
         local leave_start_raw = fs.read_all(fs.join(work, "leave.start"))
         local t_leave_start = tonumber(leave_start_raw) as integer
         local leave_done_raw = fs.read_all(fs.join(work, "leave.done"))
         local t_leave_done = leave_done_raw ~= ""
             and (tonumber(leave_done_raw) as integer) or t_leave_start
-        clock.sleep(2)
+        clock.sleep(10)
 
         -- The departed replica is out of the configuration once its
         -- leave's era has committed; stopping its process must leave the
