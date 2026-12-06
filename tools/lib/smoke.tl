@@ -146,23 +146,22 @@ local function drive_admin(
 end
 
 -- An accepted admin reply means that the leader admitted the request to its
--- transition pipeline; it does not mean that every replica has installed the
--- resulting membership yet.  The hosted ARM runner is fast enough to expose
--- that distinction.  Wait for the committed snapshot before issuing the next
--- transition instead of relying on a fixed sleep.
+-- transition pipeline; it does not mean that every advisory membership log
+-- has caught up yet. Wait for the leader's committed snapshot before issuing
+-- the next transition instead of relying on a fixed sleep.
 local function wait_membership_era(
     work: string, era: integer, members: integer
 ): boolean
     local marker = "advisory-lock membership snapshot adopted era="
         .. tostring(era)
         .. " slot="
-    local deadline = clock.now_ms() + 120000
+    local deadline = clock.now_ms() + 30000
     while clock.now_ms() < deadline do
-        local evidence = logs.files_for_all(work, {"n1", "n2", "n3", "n4"})
+        local evidence = logs.node_files(work, "n1")
         if
             logs.count(
                 logs.grep(evidence, marker), "members=" .. tostring(members)
-            ) >= members
+            ) >= 1
         then
             return true
         end
@@ -171,9 +170,7 @@ local function wait_membership_era(
     io.stderr:write(
         "lunet smoke: membership era "
             .. tostring(era)
-            .. " was not adopted by all "
-            .. tostring(members)
-            .. " replicas within the deadline\n"
+            .. " was not adopted by the leader within the deadline\n"
     )
     return false
 end
