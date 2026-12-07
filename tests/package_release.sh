@@ -77,7 +77,7 @@ cp "$lib" "$stage/lib/"
 # prod copy above must be taken BEFORE this build runs. CI's checkout is
 # a clean commit (the clean-commit guard inside the build script holds:
 # the release recording stamps the tagged commit).
-cargo build --manifest-path ext/advisory_lock/Cargo.toml \
+LUNET_LOCKS_HEAD=$(git rev-parse HEAD) cargo build --manifest-path ext/advisory_lock/Cargo.toml \
     --release --features flight-recorder
 cp "$lib" "$stage/lib/liblunet_advisory_lock_flight.${libname##*.}"
 test -f "$stage/lib/liblunet_advisory_lock_flight.${libname##*.}" || {
