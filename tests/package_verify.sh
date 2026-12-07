@@ -167,14 +167,14 @@ request_lines() {
     done
 }
 
-# Identical scenario to tools/smoke.lua: three replicas, client traffic
-# through n2 (forwarding), lease expiry takeover, then n3 restart recovery.
+# Identical scenario to tools/smoke.lua: three replicas, a packaged leader
+# seed followed by follower traffic, lease expiry takeover, then n3 recovery.
 start n1 28101 27101
 start n2 28102 27102
 start n3 28103 27103
 
 # n1's zero election stagger makes it leader under the documented defaults;
-# sending through n2 verifies application forwarding rather than direct leader I/O.
+# seed the packaged state on that leader before exercising forwarding below.
 # Allow election and the forwarding path to settle on slower hosted runners.
 sleep 30
 future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
@@ -182,7 +182,7 @@ holder1=11111111-1111-1111-1111-111111111111
 holder2=22222222-2222-2222-2222-222222222222
 holder3=33333333-3333-3333-3333-333333333333
 
-request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000001\",\"client_id\":1,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":1,\"holder\":\"$holder1\",\"expiry\":$future}}
+request_lines 28101 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000001\",\"client_id\":1,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":1,\"holder\":\"$holder1\",\"expiry\":$future}}
 {\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-000000000002\",\"client_id\":1,\"request_num\":2,\"lock_id\":9001}
 {\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000003\",\"client_id\":2,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":2,\"holder\":\"$holder2\",\"expiry\":$future}}
 {\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-000000000004\",\"client_id\":1,\"request_num\":3,\"lock_id\":9001,\"holder\":\"$holder1\",\"lease_id\":1}
