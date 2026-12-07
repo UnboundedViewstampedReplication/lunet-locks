@@ -18,6 +18,7 @@ if ($serviceSmoke -match '"expiry"') { throw 'Windows lock smoke uses the obsole
 if ($serviceSmoke -notmatch '\$holder = ''11111111-1111-1111-1111-111111111111''') { throw 'Windows lock smoke does not use a valid UUID lock holder' }
 if ($serviceSmoke -notmatch 'function Wait-ServiceReady' -or $serviceSmoke -notmatch 'Wait-ServiceReady \$ports\[0\]') { throw 'Windows lock smoke does not wait for observable protocol readiness' }
 if ($serviceSmoke -notmatch '\$s\.ReadTimeout\s*=\s*\$TimeoutMs') { throw 'Windows lock smoke lacks a bounded request read timeout' }
+if ($serviceSmoke -notmatch '\$p\.WaitForExit\(10000\)' -or $serviceSmoke -notmatch '\$p\.Dispose\(\)') { throw 'Windows lock smoke does not wait for child exit before removing redirected logs' }
 foreach ($id in @('6619137', '13238273', '19857409')) {
     if ($serviceSmoke -notmatch ('"id":' + $id + ',"name"')) { throw "Windows lock smoke omits the valid sparse NodeId $id" }
 }

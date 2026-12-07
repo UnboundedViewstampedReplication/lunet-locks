@@ -108,10 +108,24 @@ try {
     Write-Host 'Windows packaged service smoke passed: startup, acquire, read, renew, restart recovery, and release.'
     $passed = $true
 } finally {
-    foreach ($p in $procs) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+    $cleanupFailed = $false
+    foreach ($p in $procs) {
+        if (-not $p) { continue }
+        $p.Refresh()
+        if (-not $p.HasExited) {
+            Stop-Process -Id $p.Id -Force
+            if (-not $p.WaitForExit(10000)) { $cleanupFailed = $true }
+        }
+        $p.Refresh()
+        if (-not $p.HasExited) { $cleanupFailed = $true }
+        $p.Dispose()
+    }
     $env:LUA_PATH = $previousLuaPath
-    if ($passed) {
+    if ($passed -and -not $cleanupFailed) {
         if (Test-Path -LiteralPath $run) { Remove-Item -LiteralPath $run -Recurse -Force }
+    } elseif ($cleanupFailed) {
+        Write-Host "Windows packaged service smoke could not stop every child within 10 seconds; logs retained in $run"
+        throw 'Windows packaged service smoke process cleanup timed out'
     } else {
         Write-Host "Windows packaged service smoke failed; logs retained in $run"
     }
