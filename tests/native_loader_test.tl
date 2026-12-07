@@ -28,9 +28,7 @@ tested.test(
                 should = "produce the checkout DLL path with normalized separators",
                 expected = "@C:/checkout/build/../ext/advisory_lock/target/release/lunet_advisory_lock.dll",
                 actual = native_loader.resolve(
-                    "@C:\\checkout\\build\\advisory_lock.lua",
-                    nil,
-                    "Windows"
+                    "@C:\\checkout\\build\\advisory_lock.lua", nil, "Windows"
                 ),
             }
         )
@@ -46,9 +44,7 @@ tested.test(
                 should = "select the platform's prefixed shared library",
                 expected = "@/checkout/build/../ext/advisory_lock/target/release/liblunet_advisory_lock.so",
                 actual = native_loader.resolve(
-                    "@/checkout/build/advisory_lock.lua",
-                    "",
-                    "Linux"
+                    "@/checkout/build/advisory_lock.lua", "", "Linux"
                 ),
             }
         )

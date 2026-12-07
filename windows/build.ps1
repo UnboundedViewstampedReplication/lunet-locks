@@ -5,7 +5,7 @@ try {
     # The Windows package carries the generated Lunet service tree. Resolve
     # Cyan from this checkout first so packaging never silently uses an
     # unrelated system installation.
-    $cyan = if ($env:CYAN) { $env:CYAN } elseif (Test-Path '.rocks/bin/cyan') { '.rocks/bin/cyan' } else { $null }
+    $cyan = if ($env:CYAN) { $env:CYAN } elseif (Test-Path '.rocks/bin/cyan.bat') { '.rocks/bin/cyan.bat' } elseif (Test-Path '.rocks/bin/cyan') { '.rocks/bin/cyan' } else { $null }
     if ($cyan) {
         & $cyan build --prune
         if ($LASTEXITCODE -ne 0) { throw 'Cyan service build failed' }

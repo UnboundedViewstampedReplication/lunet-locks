@@ -132,9 +132,7 @@ end
 local function load_native(): Native
     local source = (debug.getinfo(1, "S") as DebugInfo).source
     local path = native_loader.resolve(
-        source,
-        os.getenv("LUNET_ADVISORY_LOCK_LIB"),
-        ffi.os
+        source, os.getenv("LUNET_ADVISORY_LOCK_LIB"), ffi.os
     )
     -- LuaJIT's loader includes the attempted path in its native error. Keep
     -- the resolved path explicit here so a package or operator override is
