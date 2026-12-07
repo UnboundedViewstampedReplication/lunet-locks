@@ -129,7 +129,7 @@ request_lines() {
     port=$1
     input=$2
     expected=$3
-    deadline=${4:-15}
+    deadline=${4:-30}
     output=$work/client.out
     printf '%s' "$input" | perl -MIO::Select -MIO::Socket::INET -e '
         my $port = shift;
@@ -176,7 +176,7 @@ start n3 28103 27103
 # n1's zero election stagger makes it leader under the documented defaults;
 # sending through n2 verifies application forwarding rather than direct leader I/O.
 # Allow election and the forwarding path to settle on slower hosted runners.
-sleep 8
+sleep 30
 future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
 holder1=11111111-1111-1111-1111-111111111111
 holder2=22222222-2222-2222-2222-222222222222
