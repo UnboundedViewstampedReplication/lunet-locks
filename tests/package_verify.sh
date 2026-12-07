@@ -172,32 +172,27 @@ request_lines() {
     }
 }
 
-# Wait for a newly launched joining node's client listener without guessing
-# its startup duration. A dead process fails immediately with its diagnostics.
-wait_for_client_port() {
+# Wait for a joining node to finish booting before asking the leader to admit
+# it. A nonmember does not have to accept client requests before its Join.
+wait_for_node_boot() {
     name=$1
-    port=$2
     attempt=0
     pid=$(cat "$work/$name.pid")
     while test "$attempt" -lt 60; do
         attempt=$((attempt + 1))
-        if perl -MIO::Socket::INET -e '
-            my $socket = IO::Socket::INET->new(
-                PeerAddr => "127.0.0.1", PeerPort => $ARGV[0], Proto => "tcp",
-                Timeout => 1,
-            );
-            exit defined($socket) ? 0 : 1;
-        ' "$port"; then
+        if grep -q '"event":"state-status"' "$work/$name.out"; then
             return 0
         fi
         if ! kill -0 "$pid" 2>/dev/null; then
-            echo "package verify: $name exited before client port $port became ready" >&2
+            echo "package verify: $name exited before boot readiness" >&2
+            cat "$work/$name.out" >&2
             cat "$work/$name.err" >&2
             return 1
         fi
         sleep 1
     done
-    echo "package verify: $name client port $port did not become ready within 60 seconds" >&2
+    echo "package verify: $name did not report boot readiness within 60 seconds" >&2
+    cat "$work/$name.out" >&2
     cat "$work/$name.err" >&2
     return 1
 }
@@ -410,7 +405,7 @@ sleep 1
 # protocol only through the leader's messages; until the committed Join
 # admits it, its datagrams are dropped by name at every incumbent.
 start n4 28104 27104
-wait_for_client_port n4 28104
+wait_for_node_boot n4
 
 # The committed Join folds the new era at every incumbent; the era's stream
 # then reaches the weight-0 joiner, which folds its admitting era there. The

@@ -34,7 +34,8 @@ foreach ($verb in @('join', 'increment', 'decrement', 'leave')) {
     if ($unixVerify -match "drive_admin $verb .*\|\| true") { throw "Unix package smoke ignores failed $verb" }
 }
 if ($unixVerify -notmatch '(?s)if grep -q "STREAM ERROR".*?cat "\$work/stream\.err" >&2\s+exit 1\s+fi') { throw 'Unix package smoke does not fail on stream errors' }
-if ($unixVerify -notmatch 'wait_for_client_port\(\)' -or $unixVerify -notmatch 'wait_for_client_port n4 28104') { throw 'Unix package smoke has no bounded readiness check for the joining replica' }
+if ($unixVerify -notmatch 'wait_for_node_boot\(\)' -or $unixVerify -notmatch 'wait_for_node_boot n4') { throw 'Unix package smoke has no bounded boot-readiness check for the joining replica' }
+if ($unixVerify -notmatch 'grep -q ''"event":"state-status"'' "\$work/\$name\.out"') { throw 'Unix package smoke does not wait for the joining process boot event' }
 if ($unixVerify -notmatch 'eeeeeeee-eeee-eeee-eeee-\$probe_id' -or $unixVerify -notmatch 'ffffffff-ffff-ffff-ffff-\$probe_id') { throw 'Unix package readiness probes do not use IDs disjoint from client exchanges' }
 if ($unixVerify -notmatch '(?s)request_lines 28103 .*?ffffffff-ffff-ffff-ffff-\$probe_id.*?33333333-3333-3333-3333-333333333333'' 2; then') { throw 'Unix recovery readiness does not assert one successful recovered lease reply' }
 if ($unixVerify -match '"id":404' -or $unixVerify -notmatch '"id":26476545') { throw 'Unix package reconfiguration does not use n4 configured NodeId' }
