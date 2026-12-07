@@ -46,12 +46,12 @@ try {
             return $reader.ReadLine()
         } finally { $c.Dispose() }
     }
-    $future = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 60000
-    $set = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000101","client_id":1,"request_num":1,"lock_id":9001,"lease":{"lease_id":1,"holder":"windows-smoke","expiry":' + $future + '}}')
+    $leaseMs = 60000
+    $set = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000101","client_id":1,"request_num":1,"lock_id":9001,"lease":{"lease_id":1,"holder":"windows-smoke","lease_ms":' + $leaseMs + '}}')
     if ($set -notmatch '"granted":true') { throw "acquire failed: $set" }
     $get = Request $ports[1] '{"op":"get","message_id":"00000000-0000-0000-0000-000000000102","client_id":1,"request_num":2,"lock_id":9001}'
     if ($get -notmatch 'windows-smoke') { throw "contention/read failed: $get" }
-    $renew = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000103","client_id":1,"request_num":3,"lock_id":9001,"lease":{"lease_id":2,"holder":"windows-smoke","expiry":' + ($future + 60000) + '}}')
+    $renew = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000103","client_id":1,"request_num":3,"lock_id":9001,"lease":{"lease_id":2,"holder":"windows-smoke","lease_ms":' + $leaseMs + '}}')
     if ($renew -notmatch '"granted":true') { throw "renew failed: $renew" }
     Start-Sleep -Seconds 2
     $procs[0].Kill(); $procs[0].WaitForExit()

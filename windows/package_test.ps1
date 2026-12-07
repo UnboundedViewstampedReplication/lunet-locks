@@ -11,6 +11,17 @@ if ($windowsTest -notmatch 'ReceiveTimeout\s*=\s*10000') { throw 'PAXE smoke lac
 if ($windowsTest -notmatch 'function Wait-Port') { throw 'PAXE smoke lacks readiness polling' }
 if ($windowsTest -match 'Start-Sleep -Seconds 2') { throw 'PAXE smoke still relies on an unbounded fixed startup sleep' }
 if ($windowsTest -notmatch '\$procs \+= \$a' -or $windowsTest -notmatch '\$procs \+= \$b') { throw 'PAXE smoke does not register each child immediately' }
+$serviceSmoke = Get-Content -Raw (Join-Path $root 'windows/service_smoke.ps1')
+if ($serviceSmoke -notmatch '"lease_ms"') { throw 'Windows lock smoke does not use the current lease_ms request field' }
+if ($serviceSmoke -match '"expiry"') { throw 'Windows lock smoke uses the obsolete client-writable expiry field' }
+$unixVerify = Get-Content -Raw (Join-Path $root 'tests/package_verify.sh')
+if ($unixVerify -match '"expiry"\s*:') { throw 'Unix package smoke uses the obsolete client-writable expiry field' }
+if ($unixVerify -notmatch 'my \@expected' -or $unixVerify -notmatch 'index\(\$reply, \$marker\)') { throw 'Unix package smoke does not assert every sequential response' }
+foreach ($verb in @('join', 'increment', 'decrement', 'leave')) {
+    if ($unixVerify -match "drive_admin $verb .*\|\| true") { throw "Unix package smoke ignores failed $verb" }
+}
+if ($unixVerify -notmatch '(?s)if grep -q "STREAM ERROR".*?cat "\$work/stream\.err" >&2\s+exit 1\s+fi') { throw 'Unix package smoke does not fail on stream errors' }
+if ($unixVerify -notmatch 'wait_for_client_port\(\)' -or $unixVerify -notmatch 'wait_for_client_port n4 28104') { throw 'Unix package smoke has no bounded readiness check for the joining replica' }
 
 $scratch = Join-Path $root ('.tmp/package-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
