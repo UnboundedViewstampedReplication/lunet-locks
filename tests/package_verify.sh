@@ -177,7 +177,7 @@ start n3 28103 27103
 # seed the packaged state on that leader before exercising forwarding below.
 # Allow election and the forwarding path to settle on slower hosted runners.
 sleep 30
-future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
+future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 300000')
 holder1=11111111-1111-1111-1111-111111111111
 holder2=22222222-2222-2222-2222-222222222222
 holder3=33333333-3333-3333-3333-333333333333
