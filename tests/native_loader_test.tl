@@ -50,3 +50,5 @@ tested.test(
         )
     end
 )
+
+return tested
