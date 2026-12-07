@@ -145,6 +145,13 @@ jobs:
       - name: Build documentation
         if: matrix.target_key == 'linux-amd64'
         run: make docs
+      - name: Share generated service tree with Windows
+        if: matrix.target_key == 'linux-amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-lunet-service
+          path: build
+          retention-days: 1
       # Tagged builds only: package the per-platform release archive from the
       # tree that just passed test + smoke, for publish-release to attach.
       # The archive carries BOTH cdylib shapes (the package script builds the
@@ -177,6 +184,7 @@ jobs:
 
   windows:
     name: windows
+    needs: test
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -184,18 +192,11 @@ jobs:
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@1.96
-      - uses: leafo/gh-actions-lua@v13
+      - name: Download generated service tree
+        uses: actions/download-artifact@v4
         with:
-          luaVersion: "luajit-2.1"
-      - uses: leafo/gh-actions-luarocks@v6
-      - name: Install Windows Lua tools
-        shell: pwsh
-        run: |
-          luarocks --lua-version=5.1 --tree=.rocks install cyan 0.4.1-1
-          luarocks --lua-version=5.1 --tree=.rocks install tested 0.3.0-1
-          luarocks --lua-version=5.1 --tree=.rocks install cerulean 1.9.0-1
-          luarocks --lua-version=5.1 --tree=.rocks install tl
-          luarocks --lua-version=5.1 --tree=.rocks install luasocket
+          name: generated-lunet-service
+          path: build
       - name: Cache Cargo
         uses: actions/cache@v4
         with:
