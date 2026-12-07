@@ -16,7 +16,7 @@ function M.resolve(source: string, override: any, os_name: string): string
     if override ~= nil and override ~= "" then
         return override as string
     end
-    local normalized_source = source:gsub("\\\\", "/")
+    local normalized_source = source:gsub("\\", "/")
     local dir = normalized_source:match("^@(.+)/[^/]+$") or "."
     local suffix = os_name == "Windows" and "dll"
         or (os_name == "OSX" and "dylib" or "so")
