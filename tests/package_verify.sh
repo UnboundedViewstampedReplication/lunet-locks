@@ -219,7 +219,7 @@ attempt=0
 while test "$attempt" -lt 60; do
     attempt=$((attempt + 1))
     probe_id=$(printf '%012x' "$attempt")
-    if request_lines 28102 "{\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-$probe_id\",\"client_id\":99,\"request_num\":$attempt,\"lock_id\":9999}" '"lease":null' 2; then
+    if request_lines 28102 "{\"op\":\"get\",\"message_id\":\"eeeeeeee-eeee-eeee-eeee-$probe_id\",\"client_id\":99,\"request_num\":$attempt,\"lock_id\":9999}" '"lease":null' 2; then
         ready=true
         break
     fi
@@ -251,8 +251,8 @@ recovered=false
 attempt=0
 while test "$attempt" -lt 60; do
     attempt=$((attempt + 1))
-    probe_id=$(printf '%012x' "$((attempt + 9))")
-    if request_lines 28103 "{\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-$probe_id\",\"client_id\":4,\"request_num\":$((attempt + 2)),\"lock_id\":9001}" '"op":"get"|33333333-3333-3333-3333-333333333333' 2; then
+    probe_id=$(printf '%012x' "$attempt")
+    if request_lines 28103 "{\"op\":\"get\",\"message_id\":\"ffffffff-ffff-ffff-ffff-$probe_id\",\"client_id\":4,\"request_num\":$((attempt + 2)),\"lock_id\":9001}" '"op":"get"|33333333-3333-3333-3333-333333333333' 2; then
         recovered=true
         break
     fi
