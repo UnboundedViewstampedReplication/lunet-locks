@@ -39,6 +39,7 @@ or build tools involved.
 
 The packaged `six-seven-server.exe` is the separately identified PAXE network
 demonstration. `build/server.lua` and its generated modules are the Lunet-hosted
-service. The Lunet runtime and compiled advisory-lock DLL are included beside
-them; a Windows deployment uses the durable file-state backend and never the
-Unix-only AOF/WAL backend.
+service. The package includes the Lunet runtime and places the compiled
+advisory-lock DLL in `lib/`, the package-facing loader location used by Unix
+archives. A Windows deployment uses the durable file-state backend and never
+the Unix-only AOF/WAL backend.

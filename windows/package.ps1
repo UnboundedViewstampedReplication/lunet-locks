@@ -18,12 +18,16 @@ try {
     if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
     $artifacts = @(
         (Join-Path $root 'ext/paxe-core/target/release/paxe.dll'),
-        (Join-Path $root 'ext/paxe-core/target/release/six-seven-server.exe'),
-        (Join-Path $root 'ext/advisory_lock/target/release/lunet_advisory_lock.dll')
+        (Join-Path $root 'ext/paxe-core/target/release/six-seven-server.exe')
     )
     Assert-RequiredArtifacts $artifacts
     Assert-RequiredArtifacts @((Join-Path $root 'build/server.lua'))
+    $serviceDll = Join-Path $root 'ext/advisory_lock/target/release/lunet_advisory_lock.dll'
+    Assert-RequiredArtifacts @($serviceDll)
     Copy-Item $artifacts $stage
+    $nativeLib = Join-Path $stage 'lib'
+    New-Item -ItemType Directory -Path $nativeLib -Force | Out-Null
+    Copy-Item $serviceDll $nativeLib
     $paxeLib = Join-Path $root 'ext/paxe-core/target/release/paxe.lib'
     if (Test-Path -LiteralPath $paxeLib -PathType Leaf) { Copy-Item $paxeLib $stage }
     Copy-Item (Join-Path $root 'windows') $stage -Recurse -Force

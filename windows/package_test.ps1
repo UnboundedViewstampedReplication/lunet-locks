@@ -7,6 +7,7 @@ $windowsTest = Get-Content -Raw (Join-Path $root 'windows/test.ps1')
 if ($windowsTest -notmatch "lunet/v0\.21\.6/lunet-run\.exe") { throw 'Windows test does not check the packaged Lunet runtime path' }
 if ($windowsTest -match "\.lunet/v0\.21\.6/lunet-run\.exe") { throw 'Windows test contains the obsolete checkout runtime path' }
 if ($windowsTest -notmatch 'hosted-service smoke cannot be skipped') { throw 'Packaged Windows test may silently skip hosted-service smoke' }
+if ($windowsTest -match '(?s)service_smoke\.ps1.*?\$LASTEXITCODE') { throw 'Windows test checks stale native exit status after a PowerShell smoke script' }
 if ($windowsTest -notmatch 'ReceiveTimeout\s*=\s*10000') { throw 'PAXE smoke lacks a bounded receive timeout' }
 if ($windowsTest -notmatch 'function Wait-Port') { throw 'PAXE smoke lacks readiness polling' }
 if ($windowsTest -match 'Start-Sleep -Seconds 2') { throw 'PAXE smoke still relies on an unbounded fixed startup sleep' }
@@ -14,6 +15,18 @@ if ($windowsTest -notmatch '\$procs \+= \$a' -or $windowsTest -notmatch '\$procs
 $serviceSmoke = Get-Content -Raw (Join-Path $root 'windows/service_smoke.ps1')
 if ($serviceSmoke -notmatch '"lease_ms"') { throw 'Windows lock smoke does not use the current lease_ms request field' }
 if ($serviceSmoke -match '"expiry"') { throw 'Windows lock smoke uses the obsolete client-writable expiry field' }
+if ($serviceSmoke -notmatch '\$holder = ''11111111-1111-1111-1111-111111111111''') { throw 'Windows lock smoke does not use a valid UUID lock holder' }
+if ($serviceSmoke -notmatch 'function Wait-ServiceReady' -or $serviceSmoke -notmatch 'Wait-ServiceReady \$ports\[0\]') { throw 'Windows lock smoke does not wait for observable protocol readiness' }
+if ($serviceSmoke -notmatch '\$s\.ReadTimeout\s*=\s*\$TimeoutMs') { throw 'Windows lock smoke lacks a bounded request read timeout' }
+foreach ($id in @('6619137', '13238273', '19857409')) {
+    if ($serviceSmoke -notmatch ('"id":' + $id + ',"name"')) { throw "Windows lock smoke omits the valid sparse NodeId $id" }
+}
+$packageScript = Get-Content -Raw (Join-Path $root 'windows/package.ps1')
+if ($packageScript -notmatch 'Join-Path \$stage ''lib''') { throw 'Windows package does not stage the service DLL in its documented library directory' }
+if ($packageScript -notmatch 'Assert-RequiredArtifacts @\(\$serviceDll\)') { throw 'Windows package does not fail clearly when the service DLL is missing' }
+$packageVerify = Get-Content -Raw (Join-Path $root 'windows/package_verify.ps1')
+if ($packageVerify -notmatch '\$extract ''lib/lunet_advisory_lock\.dll''') { throw 'Windows package verification does not require the service DLL at the loader path' }
+if ($packageVerify -match '\$LASTEXITCODE') { throw 'Windows package verifier checks a stale native exit status after a PowerShell script' }
 $unixVerify = Get-Content -Raw (Join-Path $root 'tests/package_verify.sh')
 if ($unixVerify -match '"expiry"\s*:') { throw 'Unix package smoke uses the obsolete client-writable expiry field' }
 if ($unixVerify -notmatch 'my \@expected' -or $unixVerify -notmatch 'index\(\$reply, \$marker\)') { throw 'Unix package smoke does not assert every sequential response' }

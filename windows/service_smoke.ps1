@@ -11,12 +11,15 @@ if (-not (Test-Path -LiteralPath $server)) { throw "Missing packaged service: $s
 $run = Join-Path $Root ('.tmp\windows-service-smoke-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $run | Out-Null
 $procs = @()
+$passed = $false
+$previousLuaPath = $env:LUA_PATH
+$env:LUA_PATH = (Join-Path $Root 'build\?.lua') + ';' + (Join-Path $Root '?.lua') + ';;'
 try {
     $cluster = Join-Path $run 'cluster.jsonl'
     @(
-        '{"id":101,"name":"n1","host":"127.0.0.1","port":29101,"genesis":true}',
-        '{"id":102,"name":"n2","host":"127.0.0.1","port":29102,"genesis":true}',
-        '{"id":103,"name":"n3","host":"127.0.0.1","port":29103,"genesis":true}'
+        '{"id":6619137,"name":"n1","host":"127.0.0.1","port":29101,"genesis":true}',
+        '{"id":13238273,"name":"n2","host":"127.0.0.1","port":29102,"genesis":true}',
+        '{"id":19857409,"name":"n3","host":"127.0.0.1","port":29103,"genesis":true}'
     ) | Set-Content -LiteralPath $cluster -Encoding utf8
     $ports = @(29201, 29202, 29203)
     foreach ($i in 0..2) {
@@ -26,43 +29,90 @@ try {
         $procs += Start-Process -FilePath $runtime -ArgumentList $args -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -PassThru
     }
 
-    function Wait-Port([int]$Port) {
+    function Wait-Port([int]$Port, [System.Diagnostics.Process]$Child, [string]$Name) {
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         while ([DateTime]::UtcNow -lt $deadline) {
+            $Child.Refresh()
+            if ($Child.HasExited) {
+                $log = Join-Path $run ($Name + '.log')
+                $errorLog = $log + '.err'
+                $details = if (Test-Path -LiteralPath $errorLog) { Get-Content -Raw $errorLog } else { 'no stderr log' }
+                throw "service process exited before port $Port became ready: $details"
+            }
             try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $Port); $c.Dispose(); return } catch { Start-Sleep -Milliseconds 200 }
         }
-        throw "service did not listen on $Port"
+        $Child.Refresh()
+        $log = Join-Path $run ($Name + '.log')
+        $errorLog = $log + '.err'
+        $details = if (Test-Path -LiteralPath $errorLog) { Get-Content -Raw $errorLog } else { 'no stderr log' }
+        throw "service did not listen on $Port within 20 seconds: $details"
     }
-    foreach ($port in $ports) { Wait-Port $port }
+    foreach ($i in 0..2) { Wait-Port $ports[$i] $procs[$i] ("n{0}" -f ($i + 1)) }
 
-    function Request([int]$Port, [string]$Json) {
+    function Request([int]$Port, [string]$Json, [int]$TimeoutMs = 20000, [string]$Stage = 'request') {
         $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $Port)
         try {
-            $c.ReceiveTimeout = 20000
+            $c.ReceiveTimeout = $TimeoutMs
             $s = $c.GetStream()
+            $s.ReadTimeout = $TimeoutMs
             $bytes = [Text.Encoding]::UTF8.GetBytes($Json + "`n")
             $s.Write($bytes, 0, $bytes.Length)
             $reader = [IO.StreamReader]::new($s, [Text.Encoding]::UTF8)
-            return $reader.ReadLine()
+            try { return $reader.ReadLine() } catch { throw "$Stage timed out on port ${Port}: $($_.Exception.Message)" }
         } finally { $c.Dispose() }
     }
+    function Wait-ServiceReady([int]$Port, [System.Diagnostics.Process]$Child, [string]$Name) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        $attempt = 0
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $attempt++
+            $suffix = '{0:x12}' -f $attempt
+            $messageId = '00000000-0000-0000-0000-' + $suffix
+            $probe = '{"op":"get","message_id":"' + $messageId + '","client_id":99,"request_num":' + $attempt + ',"lock_id":9999}'
+            try {
+                $reply = Request $Port $probe 1500 'readiness probe'
+                if ($reply -match '"op":"get"' -and $reply -match '"lease":null') { return }
+            } catch {
+                # The first requests can land before election or peer routing
+                # settles. Retry with a fresh correlation within the bound.
+            }
+            $Child.Refresh()
+            if ($Child.HasExited) {
+                $log = Join-Path $run ($Name + '.log')
+                $errorLog = $log + '.err'
+                $details = if (Test-Path -LiteralPath $errorLog) { Get-Content -Raw $errorLog } else { 'no stderr log' }
+                throw "service exited before protocol readiness: $details"
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "service did not answer a GET readiness probe on port $Port within 60 seconds"
+    }
+    Wait-ServiceReady $ports[0] $procs[0] 'n1'
     $leaseMs = 60000
-    $set = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000101","client_id":1,"request_num":1,"lock_id":9001,"lease":{"lease_id":1,"holder":"windows-smoke","lease_ms":' + $leaseMs + '}}')
+    $holder = '11111111-1111-1111-1111-111111111111'
+    $set = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000101","client_id":1,"request_num":1,"lock_id":9001,"lease":{"lease_id":1,"holder":"' + $holder + '","lease_ms":' + $leaseMs + '}}') 20000 'acquire'
     if ($set -notmatch '"granted":true') { throw "acquire failed: $set" }
-    $get = Request $ports[1] '{"op":"get","message_id":"00000000-0000-0000-0000-000000000102","client_id":1,"request_num":2,"lock_id":9001}'
-    if ($get -notmatch 'windows-smoke') { throw "contention/read failed: $get" }
-    $renew = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000103","client_id":1,"request_num":3,"lock_id":9001,"lease":{"lease_id":2,"holder":"windows-smoke","lease_ms":' + $leaseMs + '}}')
+    $get = Request $ports[1] '{"op":"get","message_id":"00000000-0000-0000-0000-000000000102","client_id":1,"request_num":2,"lock_id":9001}' 20000 'follower read'
+    if ($get -notmatch $holder) { throw "contention/read failed: $get" }
+    $renew = Request $ports[0] ('{"op":"set","message_id":"00000000-0000-0000-0000-000000000103","client_id":1,"request_num":3,"lock_id":9001,"lease":{"lease_id":1,"holder":"' + $holder + '","lease_ms":' + $leaseMs + '}}') 20000 'renew'
     if ($renew -notmatch '"granted":true') { throw "renew failed: $renew" }
     Start-Sleep -Seconds 2
     $procs[0].Kill(); $procs[0].WaitForExit()
     $procs[0] = Start-Process -FilePath $runtime -ArgumentList @($server, '--node', 'n1', '--client', "127.0.0.1:$($ports[0])", '--state', (Join-Path $run 'n1.state'), '--cluster', $cluster) -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run 'n1-restart.log') -RedirectStandardError (Join-Path $run 'n1-restart.err') -PassThru
-    Wait-Port $ports[0]
-    $recovered = Request $ports[0] '{"op":"get","message_id":"00000000-0000-0000-0000-000000000104","client_id":1,"request_num":4,"lock_id":9001}'
-    if ($recovered -notmatch 'windows-smoke') { throw "restart did not recover durable state: $recovered" }
-    $release = Request $ports[0] '{"op":"release","message_id":"00000000-0000-0000-0000-000000000105","client_id":1,"request_num":5,"lock_id":9001,"holder":"windows-smoke","lease_id":2}'
+    Wait-Port $ports[0] $procs[0] 'n1-restart'
+    Wait-ServiceReady $ports[0] $procs[0] 'n1-restart'
+    $recovered = Request $ports[0] '{"op":"get","message_id":"00000000-0000-0000-0000-000000000104","client_id":1,"request_num":4,"lock_id":9001}' 20000 'recovery read'
+    if ($recovered -notmatch $holder) { throw "restart did not recover durable state: $recovered" }
+    $release = Request $ports[0] ('{"op":"release","message_id":"00000000-0000-0000-0000-000000000105","client_id":1,"request_num":5,"lock_id":9001,"holder":"' + $holder + '","lease_id":1}') 20000 'release'
     if ($release -notmatch '"released":true') { throw "release failed: $release" }
     Write-Host 'Windows packaged service smoke passed: startup, acquire, read, renew, restart recovery, and release.'
+    $passed = $true
 } finally {
     foreach ($p in $procs) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
-    if (Test-Path -LiteralPath $run) { Remove-Item -LiteralPath $run -Recurse -Force }
+    $env:LUA_PATH = $previousLuaPath
+    if ($passed) {
+        if (Test-Path -LiteralPath $run) { Remove-Item -LiteralPath $run -Recurse -Force }
+    } else {
+        Write-Host "Windows packaged service smoke failed; logs retained in $run"
+    }
 }
