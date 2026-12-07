@@ -88,6 +88,11 @@ test -f "$LUNET_ADVISORY_LOCK_LIB" || {
 
 cd "$work"
 
+# Run only the extracted service modules.  CI's earlier build/test steps may
+# have exported a repository LUA_PATH; allowing that path here mixes packaged
+# and checkout modules and can strand follower forwarding without a reply.
+export LUA_PATH="$work/build/?.lua;$work/?.lua;;"
+
 start() {
     name=$1
     client_port=$2
