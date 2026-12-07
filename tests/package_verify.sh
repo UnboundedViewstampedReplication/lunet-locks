@@ -193,7 +193,7 @@ request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-00
 soon=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 3000')
 request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000007\",\"client_id\":3,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":3,\"holder\":\"$holder1\",\"expiry\":$soon}}" '"granted":true'
 sleep 3.1
-takeover_expiry=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
+takeover_expiry=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 300000')
 request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000008\",\"client_id\":4,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":4,\"holder\":\"$holder3\",\"expiry\":$takeover_expiry}}" '"granted":true'
 
 # A restarted replica recovers against the still-live n1/n2 quorum. Kill only

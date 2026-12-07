@@ -363,7 +363,7 @@ function M.main(root: string, _argv: {string}): integer
         -- resurrection window (the get below runs ~10s later), so it is
         -- granted a minute off the leader's execution clock; the takeover
         -- itself is driven by the prior short lease's duration above.
-        local takeover_lease_ms = 60000
+        local takeover_lease_ms = 300000
         if not request_lines(
             work,
             28102,
