@@ -37,6 +37,7 @@ if ($unixVerify -notmatch '(?s)if grep -q "STREAM ERROR".*?cat "\$work/stream\.e
 if ($unixVerify -notmatch 'wait_for_client_port\(\)' -or $unixVerify -notmatch 'wait_for_client_port n4 28104') { throw 'Unix package smoke has no bounded readiness check for the joining replica' }
 if ($unixVerify -notmatch 'eeeeeeee-eeee-eeee-eeee-\$probe_id' -or $unixVerify -notmatch 'ffffffff-ffff-ffff-ffff-\$probe_id') { throw 'Unix package readiness probes do not use IDs disjoint from client exchanges' }
 if ($unixVerify -notmatch '(?s)request_lines 28103 .*?ffffffff-ffff-ffff-ffff-\$probe_id.*?33333333-3333-3333-3333-333333333333'' 2; then') { throw 'Unix recovery readiness does not assert one successful recovered lease reply' }
+if ($unixVerify -match '"id":404' -or $unixVerify -notmatch '"id":26476545') { throw 'Unix package reconfiguration does not use n4 configured NodeId' }
 
 $scratch = Join-Path $root ('.tmp/package-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null

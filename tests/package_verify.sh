@@ -416,22 +416,22 @@ wait_for_client_port n4 28104
 # then reaches the weight-0 joiner, which folds its admitting era there. The
 # promotion's own success is downstream proof of the join's commit: a drive
 # for a member the configuration does not know is refused.
-drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":404,\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a
+drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":26476545,\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a
 t_join_start=$(cat "$work/join.start")
 t_join_done=$(cat "$work/join.done")
 sleep 2
 
-drive_admin increment "{\"action\":\"increment\",\"message_id\":\"%s\",\"id\":404}" b
+drive_admin increment "{\"action\":\"increment\",\"message_id\":\"%s\",\"id\":26476545}" b
 t_inc_start=$(cat "$work/increment.start")
 t_inc_done=$(cat "$work/increment.done")
 sleep 2
 
-drive_admin decrement "{\"action\":\"decrement\",\"message_id\":\"%s\",\"id\":404}" c
+drive_admin decrement "{\"action\":\"decrement\",\"message_id\":\"%s\",\"id\":26476545}" c
 t_dec_start=$(cat "$work/decrement.start")
 t_dec_done=$(cat "$work/decrement.done")
 sleep 2
 
-drive_admin leave "{\"action\":\"leave\",\"message_id\":\"%s\",\"id\":404}" d
+drive_admin leave "{\"action\":\"leave\",\"message_id\":\"%s\",\"id\":26476545}" d
 t_leave_start=$(cat "$work/leave.start")
 t_leave_done=$(cat "$work/leave.done")
 sleep 2
