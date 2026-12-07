@@ -39,6 +39,16 @@ files (`n1.<date>.log`) and the runner runs blind.
 - Python stays for data mining (percentiles, plots, extraction of
   analysis series) and is not used for orchestration.
 
+`tools/dangling.lua` resolves the checkout root from its own executable path
+and lists matching processes without changing them. `--kill` removes only
+matching processes outside the caller's parent chain, after rechecking their
+process identity. Windows enumerates processes with Toolhelp, reads command
+lines through the native process information APIs, and validates creation time
+on the same process handle used for termination. Linux and macOS enumerate
+through `ps`; Unix termination sends `TERM` and escalates to `KILL` after a
+bounded wait. Windows command lines that the operating system denies are
+omitted, so inaccessible processes cannot become kill candidates.
+
 ## The Flight Recorder build
 
 The Flight Recorder is a cargo feature, OFF by default; the prod path is
@@ -160,7 +170,7 @@ does not take over within five seconds. Logs and node process state are kept in
 `make docker-simulation` first assembles a disposable Cargo-vendored context,
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
-`uvr-core` source at tag `v0.14.0` into the vendor directory — and the
+`uvr-core` source at tag `v0.16.0` into the vendor directory — and the
 `ext/lunet-locks-aof` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig
@@ -169,6 +179,15 @@ v0.21.6 runtime, compiles the native adapter for the Docker daemon's
 architecture, and contains Cyan output. The target builds and runs
 only for that native daemon platform, then verifies that the image matches it;
 it does not request cross-platform emulation.
+
+The example crate's lockfile includes target-specific dependencies from its
+local path dependencies, including Windows dependencies that are inactive on
+Linux. `cargo vendor --locked` therefore verifies the complete graph without
+changing the lockfile. Context preparation marks the context `preparing` before
+writing files and `ready` only after vendoring and source assembly finish; the
+Dockerfile rejects any context that did not reach the ready state. Run
+`tests/docker_context_test.sh <context-dir>` to verify a preflight or vendor
+failure leaves the context rejected.
 
 The command creates an isolated Docker bridge with fixed internal addresses
 for n1/n2/n3, one named Docker volume per container for its durable state

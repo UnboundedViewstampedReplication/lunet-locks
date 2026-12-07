@@ -6,6 +6,7 @@ $procs = @()
 try {
     $sourceTree = Test-Path (Join-Path $root 'ext/paxe-core/Cargo.toml')
     if ($sourceTree -and -not $SkipBuild) { & "$PSScriptRoot/build.ps1" }
+    & (Join-Path $root 'tests/dangling_windows_test.ps1')
     if ($sourceTree) {
         & cargo test --manifest-path ext/paxe-core/Cargo.toml --all-targets
         if ($LASTEXITCODE -ne 0) { throw 'PAXE Windows test suite failed' }

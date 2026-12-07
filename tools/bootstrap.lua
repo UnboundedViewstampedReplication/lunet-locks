@@ -5,12 +5,52 @@
 -- cwd. Everything resolves from arg[0], never the cwd, so every entry
 -- works under `env -u LUA_PATH -u LUA_CPATH` from any directory.
 
-local entry_dir = arg[0]:match("^(.*)/[^/]*$") or "."
+local entry_dir = arg[0]:match("^(.*)[/\\\\][^/\\\\]*$") or "."
 -- A relative entry (make recipes run `tools/smoke.lua` from the repo
--- root) has no leading slash for the root-walk to climb; absolutize it
--- first or the walk reaches "/" and every repo-local resolution dies.
-if entry_dir:sub(1, 1) ~= "/" then
-    entry_dir = (os.getenv("PWD") or ".") .. "/" .. entry_dir
+-- root) needs an absolute cwd before the root-walk starts. PowerShell does
+-- not export PWD or CD, so ask the Windows API instead of guessing ".".
+local function current_directory()
+    if package.config:sub(1, 1) == "\\" then
+        local ffi = require("ffi")
+        ffi.cdef(
+            [[
+            unsigned long GetCurrentDirectoryW(unsigned long, unsigned short *);
+            int WideCharToMultiByte(unsigned int, unsigned long,
+                const unsigned short *, int, char *, int, const char *, int *);
+        ]]
+        )
+        local kernel = ffi.load("kernel32")
+        local needed = kernel.GetCurrentDirectoryW(0, nil)
+        if needed == 0 then
+            error("cannot resolve current directory on Windows")
+        end
+        local wide = ffi.new("unsigned short[?]", needed)
+        local written = kernel.GetCurrentDirectoryW(needed, wide)
+        if written == 0 or written >= needed then
+            error("cannot resolve current directory on Windows")
+        end
+        local bytes = kernel.WideCharToMultiByte(65001, 0, wide, written, nil, 0, nil, nil)
+        if bytes <= 0 then
+            error("cannot encode current directory on Windows")
+        end
+        local utf8 = ffi.new("char[?]", bytes)
+        local encoded = kernel.WideCharToMultiByte(
+            65001, 0, wide, written, utf8, bytes, nil, nil
+        )
+        if encoded ~= bytes then
+            error("cannot encode current directory on Windows")
+        end
+        return ffi.string(utf8, bytes)
+    end
+    local cwd = os.getenv("PWD")
+    if cwd then
+        return cwd
+    end
+    error("cannot resolve current directory from the tooling environment")
+end
+
+if entry_dir:sub(1, 1) ~= "/" and not entry_dir:match("^%a:[/\\\\]") then
+    entry_dir = current_directory() .. "/" .. entry_dir
 end
 
 local function exists(path)
@@ -23,8 +63,12 @@ local function exists(path)
 end
 
 local root = entry_dir
-while root ~= "/" and not exists(root .. "/Makefile") do
-    root = root:match("^(.*)/[^/]*$") or "/"
+while not exists(root .. "/Makefile") do
+    local parent = root:match("^(.*)[/\\\\][^/\\\\]*$")
+    if not parent or parent == root then
+        error("cannot locate repository Makefile from tooling entry path: " .. entry_dir)
+    end
+    root = parent
 end
 
 if not pcall(require, "tl") then

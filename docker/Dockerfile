@@ -17,6 +17,10 @@ ARG LUNET_LOCKS_HEAD=unknown
 # below COPY from.
 FROM debian:trixie-slim AS aof
 
+# Refuse contexts whose dependency vendoring or source assembly did not finish.
+COPY .context-ready /tmp/lunet-context-ready
+RUN test "$(cat /tmp/lunet-context-ready)" = ready
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/* \

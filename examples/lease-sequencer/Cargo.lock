@@ -381,6 +381,7 @@ dependencies = [
  "tracing",
  "uuid",
  "uvrr-core",
+ "windows-sys",
 ]
 
 [[package]]
