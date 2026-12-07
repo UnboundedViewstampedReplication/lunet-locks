@@ -444,7 +444,12 @@ stop_process "$n4pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $n4pid//")
 sleep 1
 request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-00000000000e\",\"client_id\":5,\"request_num\":1,\"lock_id\":9201,\"lease\":{\"lease_id\":5,\"holder\":\"$holder3\",\"lease_ms\":60000}}" '"granted":true'
-request_lines 28102 "{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-00000000000f\",\"client_id\":5,\"request_num\":2,\"lock_id\":9201,\"holder\":\"$holder3\",\"lease_id\":5}" '"released":true'
+lease_id=$(sed -n 's/.*"lease_id":\([0-9][0-9]*\).*/\1/p' "$work/client.out")
+test -n "$lease_id" || {
+    echo "package verify: set reply did not carry the granted lease ID" >&2
+    exit 1
+}
+request_lines 28102 "{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-00000000000f\",\"client_id\":5,\"request_num\":2,\"lock_id\":9201,\"holder\":\"$holder3\",\"lease_id\":$lease_id}" '"released":true'
 
 stop_process "$stream_pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $stream_pid//")
