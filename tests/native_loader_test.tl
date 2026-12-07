@@ -26,7 +26,7 @@ tested.test(
             {
                 given = "a Windows source path whose package library is absent",
                 should = "produce the checkout DLL path with normalized separators",
-                expected = "@C:/checkout/build/../ext/advisory_lock/target/release/lunet_advisory_lock.dll",
+                expected = "C:/checkout/build/../ext/advisory_lock/target/release/lunet_advisory_lock.dll",
                 actual = native_loader.resolve(
                     "@C:\\checkout\\build\\advisory_lock.lua", nil, "Windows"
                 ),
@@ -42,7 +42,7 @@ tested.test(
             {
                 given = "a source path without an operator override",
                 should = "select the platform's prefixed shared library",
-                expected = "@/checkout/build/../ext/advisory_lock/target/release/liblunet_advisory_lock.so",
+                expected = "/checkout/build/../ext/advisory_lock/target/release/liblunet_advisory_lock.so",
                 actual = native_loader.resolve(
                     "@/checkout/build/advisory_lock.lua", "", "Linux"
                 ),
