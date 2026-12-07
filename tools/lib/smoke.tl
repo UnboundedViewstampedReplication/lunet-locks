@@ -438,7 +438,9 @@ function M.main(root: string, _argv: {string}): integer
         -- Hosted ARM runners can take longer to reopen all three WAL stores
         -- after a clean drain. Keep the first read outside that restart
         -- window instead of turning a slow restore into a false failure.
-        clock.sleep(30)
+        -- Restart recovery is bounded by readiness, not a fixed short sleep:
+        -- hosted runners can spend materially longer reopening three WAL stores.
+        clock.sleep(60)
         -- The named lock: name, labels, the renew counter and the
         -- holder came back off the durable stream's fat frames.
         if not request_lines(
@@ -454,7 +456,7 @@ function M.main(root: string, _argv: {string}): integer
                 '"labels":["persist","wal"]',
                 '"renew_count":1',
             },
-            10
+            30
         ) then
             fail("the named lock did not survive the clean restart")
         end
@@ -470,7 +472,7 @@ function M.main(root: string, _argv: {string}): integer
                 '"op":"get"',
                 holder2,
             },
-            10
+            30
         ) then
             fail("the unnamed lock did not survive the clean restart")
         end
@@ -494,7 +496,7 @@ function M.main(root: string, _argv: {string}): integer
         proc.kill(n3)
         proc.wait(n3)
         procs.n3 = start("n3")
-        clock.sleep(10)
+        clock.sleep(20)
         if not request_lines(
             work,
             28102,

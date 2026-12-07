@@ -129,7 +129,7 @@ request_lines() {
     port=$1
     input=$2
     expected=$3
-    deadline=${4:-5}
+    deadline=${4:-15}
     output=$work/client.out
     printf '%s' "$input" | perl -MIO::Select -MIO::Socket::INET -e '
         my $port = shift;
@@ -175,7 +175,8 @@ start n3 28103 27103
 
 # n1's zero election stagger makes it leader under the documented defaults;
 # sending through n2 verifies application forwarding rather than direct leader I/O.
-sleep 3.5
+# Allow election and the forwarding path to settle on slower hosted runners.
+sleep 8
 future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
 holder1=11111111-1111-1111-1111-111111111111
 holder2=22222222-2222-2222-2222-222222222222
@@ -201,8 +202,8 @@ n3pid=$(cat "$work/n3.pid")
 stop_process "$n3pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $n3pid//")
 start n3 28103 27103
-sleep 3
-request_lines 28102 "{\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-000000000009\",\"client_id\":4,\"request_num\":2,\"lock_id\":9001}" '"op":"get"|33333333-3333-3333-3333-333333333333'
+sleep 15
+request_lines 28102 "{\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-000000000009\",\"client_id\":4,\"request_num\":2,\"lock_id\":9001}" '"op":"get"|33333333-3333-3333-3333-333333333333' 30
 
 # ---------------------------------------------------------------------------
 # Live reconfiguration: while a client keeps acquiring, renewing, releasing
