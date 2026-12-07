@@ -36,6 +36,7 @@ foreach ($verb in @('join', 'increment', 'decrement', 'leave')) {
 if ($unixVerify -notmatch '(?s)if grep -q "STREAM ERROR".*?cat "\$work/stream\.err" >&2\s+exit 1\s+fi') { throw 'Unix package smoke does not fail on stream errors' }
 if ($unixVerify -notmatch 'wait_for_client_port\(\)' -or $unixVerify -notmatch 'wait_for_client_port n4 28104') { throw 'Unix package smoke has no bounded readiness check for the joining replica' }
 if ($unixVerify -notmatch 'eeeeeeee-eeee-eeee-eeee-\$probe_id' -or $unixVerify -notmatch 'ffffffff-ffff-ffff-ffff-\$probe_id') { throw 'Unix package readiness probes do not use IDs disjoint from client exchanges' }
+if ($unixVerify -notmatch '(?s)request_lines 28103 .*?ffffffff-ffff-ffff-ffff-\$probe_id.*?33333333-3333-3333-3333-333333333333'' 2; then') { throw 'Unix recovery readiness does not assert one successful recovered lease reply' }
 
 $scratch = Join-Path $root ('.tmp/package-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
