@@ -58,6 +58,15 @@ constructor.
 
 ## The persistence law
 
+The `Disk` contract keeps platform-specific durability operations behind the
+filesystem implementation. Unix implementations sync a containing directory
+after an atomic replacement. Windows implementations use a replace-existing,
+write-through rename and treat directory fsync as unsupported by the native
+filesystem API. Core state and marker code calls the contract and reports its
+errors without selecting an operating-system API. Native platform tests cover
+replacement, repeated writes, reopen, injected failures and mounted seams on
+the host that provides each implementation.
+
 These three rules are the contract, stated once and binding on every
 implementation of `StateStore`:
 

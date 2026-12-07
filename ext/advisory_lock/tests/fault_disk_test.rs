@@ -195,6 +195,7 @@ fn a_faulting_rename_refuses_the_flush_and_removes_the_staging_file() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_faulting_parent_sync_refuses_the_flush() {
     let dir = scratch("sync");
     let marker = dir.join("node");

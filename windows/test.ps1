@@ -17,13 +17,27 @@ try {
     if (-not $sourceTree -and -not (Test-Path (Join-Path $root 'paxe.dll'))) { throw 'Missing packaged paxe.dll' }
     $log = Join-Path $root '.tmp/logs/windows-paxe'
     New-Item -ItemType Directory -Force -Path $log | Out-Null
-    $a = Start-Process $bin -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $log 'a.out') -RedirectStandardError (Join-Path $log 'a.err') -ArgumentList '--id','100','--stomp','127.0.0.1:26167','--paxe','127.0.0.1:26100','--peer-id','200','--peer','127.0.0.1:26200','--key',('6767' * 16)
-    $b = Start-Process $bin -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $log 'b.out') -RedirectStandardError (Join-Path $log 'b.err') -ArgumentList '--id','200','--stomp','127.0.0.1:26267','--paxe','127.0.0.1:26200','--peer-id','100','--peer','127.0.0.1:26100','--key',('6767' * 16)
-    $procs = @($a,$b)
-    Start-Sleep -Seconds 2
+    function Start-Node([string]$name, [string[]]$arguments) {
+        $p = Start-Process $bin -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $log ($name + '.out')) -RedirectStandardError (Join-Path $log ($name + '.err')) -ArgumentList $arguments
+        return $p
+    }
+    function Wait-Port([int]$port, [System.Diagnostics.Process]$process) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ($process.HasExited) { throw "PAXE node exited before port $port became ready" }
+            try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port); $c.Dispose(); return } catch { Start-Sleep -Milliseconds 100 }
+        }
+        throw "PAXE node did not become ready on port $port"
+    }
+    $a = Start-Node 'a' @('--id','100','--stomp','127.0.0.1:26167','--paxe','127.0.0.1:26100','--peer-id','200','--peer','127.0.0.1:26200','--key',('6767' * 16))
+    $procs += $a
+    Wait-Port 26167 $a
+    $b = Start-Node 'b' @('--id','200','--stomp','127.0.0.1:26267','--paxe','127.0.0.1:26200','--peer-id','100','--peer','127.0.0.1:26100','--key',('6767' * 16))
+    $procs += $b
+    Wait-Port 26267 $b
     function Send-Frame([int]$port, [string]$body) {
         $c = [Net.Sockets.TcpClient]::new('127.0.0.1',$port)
-        try { $s=$c.GetStream(); $bytes=[Text.Encoding]::UTF8.GetBytes($body + [char]0); $s.Write($bytes,0,$bytes.Length); $buf=New-Object byte[] 8192; $n=$s.Read($buf,0,$buf.Length); return [Text.Encoding]::UTF8.GetString($buf,0,$n) } finally { $c.Dispose() }
+        try { $c.ReceiveTimeout = 10000; $s=$c.GetStream(); $s.ReadTimeout = 10000; $bytes=[Text.Encoding]::UTF8.GetBytes($body + [char]0); $s.Write($bytes,0,$bytes.Length); $buf=New-Object byte[] 8192; $n=$s.Read($buf,0,$buf.Length); if ($n -le 0) { throw 'peer closed before a complete frame' }; return [Text.Encoding]::UTF8.GetString($buf,0,$n) } finally { $c.Dispose() }
     }
     $null = Send-Frame 26167 "CONNECT`naccept-version:1.2`n`n"
     $put = Send-Frame 26167 "SEND`ndestination:/queue/kv`n`nPUT 68 six eight"
@@ -31,6 +45,16 @@ try {
     $get = Send-Frame 26167 "SEND`ndestination:/queue/kv`n`nGET 68"
     if ($get -notmatch 'six eight') { throw "forwarded GET did not return the value: $get" }
     Write-Host 'Windows PAXE two-node smoke passed.'
+    $serviceTree = Test-Path (Join-Path $root 'build/server.lua')
+    $serviceRuntime = Test-Path (Join-Path $root 'lunet/v0.21.6/lunet-run.exe')
+    if ($serviceTree -and $serviceRuntime) {
+        & (Join-Path $PSScriptRoot 'service_smoke.ps1') -Root $root
+        if ($LASTEXITCODE -ne 0) { throw 'Windows Lunet service smoke failed' }
+    } elseif (-not $sourceTree) {
+        throw 'Packaged layout is missing build/server.lua or lunet/v0.21.6/lunet-run.exe; hosted-service smoke cannot be skipped'
+    } else {
+        Write-Host 'Windows Lunet service smoke skipped: generated service/runtime not present.'
+    }
 } finally {
     foreach ($p in $procs) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
     Pop-Location

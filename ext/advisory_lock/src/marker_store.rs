@@ -44,6 +44,7 @@ pub(crate) fn drain_sink(sink: &mut Option<JournalSink>) -> io::Result<()> {
 /// THE BOOT-READ SAFETY LAW's panic: a readable marker copy failed its
 /// checksum — never cleared, never repaired, never fallen back; delete
 /// the marker file to re-seed from the compatibility projection.
+#[cfg(not(target_os = "windows"))]
 fn boot_read_checksum_panic(superblock: &Path, what: &str) -> ! {
     panic!(
         "BOOT-READ SAFETY LAW: {what} of {} found a bad marker checksum \
@@ -98,6 +99,7 @@ fn uniform(identity: NodeId, marker: Marker) -> SuperblockCopies {
 }
 
 /// The superblock-copies file for a state path.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn superblock_path(state: &Path) -> PathBuf {
     let mut os = state.as_os_str().to_os_string();
     os.push(".superblock");

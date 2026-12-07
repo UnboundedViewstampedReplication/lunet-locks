@@ -892,7 +892,7 @@ fn default_state_store(disk: &Arc<dyn Disk>, state: &str) -> Box<dyn StateStore>
 }
 
 #[cfg(not(target_os = "windows"))]
-fn wal_state_store(state: &str) -> Box<dyn StateStore> {
+fn wal_state_store(state: &str) -> Result<Box<dyn StateStore>, &'static str> {
     let mut os = PathBuf::from(state).into_os_string();
     os.push(".wal");
     let path = PathBuf::from(os);
@@ -904,7 +904,7 @@ fn wal_state_store(state: &str) -> Box<dyn StateStore> {
                 path = %path.display(),
                 "the WAL snapshot store is mounted (the lock table persists beside the state path)"
             );
-            Box::new(store)
+            Ok(Box::new(store))
         }
         Err(error) => {
             warn!(
@@ -921,16 +921,28 @@ fn wal_state_store(state: &str) -> Box<dyn StateStore> {
                  rebuilds from the replica stream",
                 path.display()
             );
-            Box::new(FileStateStore::new_on(std_disk(), Path::new(state)))
+            Ok(Box::new(FileStateStore::new_on(
+                std_disk(),
+                Path::new(state),
+            )))
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn wal_state_store(state: &str) -> Box<dyn StateStore> {
-    // The vendored tbio AOF engine is POSIX-only. Windows keeps the durable
-    // file-state backend and explicitly declines the WAL backend.
-    Box::new(FileStateStore::new_on(std_disk(), Path::new(state)))
+fn wal_state_store(_state: &str) -> Result<Box<dyn StateStore>, &'static str> {
+    Err("WAL snapshot persistence is unsupported on Windows; use durable file-state persistence")
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn wal_state_store_explicitly_refuses_windows() {
+    let error = match wal_state_store("state.json") {
+        Ok(_) => panic!("Windows must refuse WAL snapshot persistence"),
+        Err(error) => error,
+    };
+    assert!(error.contains("unsupported on Windows"));
+    assert!(error.contains("durable file-state"));
 }
 
 fn default_commit_hook() -> Arc<Mutex<dyn CommitHook>> {
@@ -2612,6 +2624,10 @@ pub unsafe extern "C" fn lunet_lock_node_new(
         match catch_unwind(AssertUnwindSafe(|| {
             let disk = std_disk();
             let state = std::str::from_utf8(state_data).unwrap_or_default();
+            let state_store = wal_state_store(state).map_err(|error| {
+                eprintln!("lunet-advisory-lock: {error}");
+                INVALID
+            })?;
             node_from_parts(
                 members_data,
                 own_data,
@@ -2620,7 +2636,7 @@ pub unsafe extern "C" fn lunet_lock_node_new(
                 roll_bytes,
                 PRIMARY_TIMEOUT_MS,
                 Arc::clone(&disk),
-                wal_state_store(state),
+                state_store,
                 default_commit_hook(),
                 None,
             )
@@ -2692,6 +2708,10 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
         match catch_unwind(AssertUnwindSafe(|| {
             let disk = std_disk();
             let state = std::str::from_utf8(state_data).unwrap_or_default();
+            let state_store = wal_state_store(state).map_err(|error| {
+                eprintln!("lunet-advisory-lock: {error}");
+                INVALID
+            })?;
             node_from_aof(
                 members_data,
                 own_data,
@@ -2699,7 +2719,7 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
                 aof_dir,
                 flush_interval,
                 Arc::clone(&disk),
-                wal_state_store(state),
+                state_store,
                 default_commit_hook(),
             )
         })) {

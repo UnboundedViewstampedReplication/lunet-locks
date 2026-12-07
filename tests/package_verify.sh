@@ -13,7 +13,9 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-run=${LUNET_RUN:-"$root/.lunet/v0.21.6/lunet-run"}
+runtime_version=$(awk '$1 == "LUNET_VERSION" { print $3 }' "$root/packaging/runtime.mk")
+test -n "$runtime_version" || { echo "package verify: missing Lunet runtime pin" >&2; exit 65; }
+run=${LUNET_RUN:-"$root/.lunet/$runtime_version/lunet-run"}
 
 archive=${1:-""}
 test -n "$archive" || {

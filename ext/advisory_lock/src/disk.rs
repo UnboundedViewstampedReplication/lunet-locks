@@ -295,6 +295,29 @@ impl Disk for StdDisk {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            };
+
+            let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+            let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+            let moved = unsafe {
+                MoveFileExW(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if moved == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+        #[cfg(not(windows))]
         fs::rename(from, to)
     }
 
@@ -325,6 +348,15 @@ impl Disk for StdDisk {
     }
 
     fn sync_path(&self, path: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            // Windows does not expose POSIX directory fsync semantics through
+            // a normal directory handle. File contents and replacement are
+            // made durable by the file handle and MoveFileExW write-through.
+            let _ = path;
+            Ok(())
+        }
+        #[cfg(not(windows))]
         Self::wrap(File::open(path)?).sync_all()
     }
 

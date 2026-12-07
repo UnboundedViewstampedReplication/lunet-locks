@@ -157,6 +157,16 @@ jobs:
         if: github.ref_type == 'tag'
         shell: bash
         run: tests/package_release.sh ${{ matrix.target_key }} lunet-locks-${{ matrix.target_key }}.tar.gz
+      - name: Verify exact release archive
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          if [ "${{ matrix.target_key }}" = "linux-amd64" ] || [ "${{ matrix.target_key }}" = "linux-arm64" ] || [ "${{ matrix.target_key }}" = "macos" ]; then
+            tests/package_verify.sh lunet-locks-${{ matrix.target_key }}.tar.gz
+          else
+            echo "unsupported archive target" >&2
+            exit 1
+          fi
       - name: Upload release archive
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v4
@@ -191,6 +201,10 @@ jobs:
         if: github.ref_type == 'tag'
         shell: pwsh
         run: .\windows\package.ps1
+      - name: Verify exact Windows release archive
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: .\windows\package_verify.ps1 -Archive .\lunet-locks-windows-amd64.zip
       - name: Upload Windows release archive
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v4

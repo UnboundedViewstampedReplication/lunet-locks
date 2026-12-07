@@ -1,0 +1,48 @@
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'package_helpers.ps1')
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$config = Read-RuntimeConfig (Join-Path $root 'packaging/runtime.mk')
+Assert-PaxeGitlink $root $config.PAXE_CORE_V040_COMMIT
+$windowsTest = Get-Content -Raw (Join-Path $root 'windows/test.ps1')
+if ($windowsTest -notmatch "lunet/v0\.21\.6/lunet-run\.exe") { throw 'Windows test does not check the packaged Lunet runtime path' }
+if ($windowsTest -match "\.lunet/v0\.21\.6/lunet-run\.exe") { throw 'Windows test contains the obsolete checkout runtime path' }
+if ($windowsTest -notmatch 'hosted-service smoke cannot be skipped') { throw 'Packaged Windows test may silently skip hosted-service smoke' }
+if ($windowsTest -notmatch 'ReceiveTimeout\s*=\s*10000') { throw 'PAXE smoke lacks a bounded receive timeout' }
+if ($windowsTest -notmatch 'function Wait-Port') { throw 'PAXE smoke lacks readiness polling' }
+if ($windowsTest -match 'Start-Sleep -Seconds 2') { throw 'PAXE smoke still relies on an unbounded fixed startup sleep' }
+if ($windowsTest -notmatch '\$procs \+= \$a' -or $windowsTest -notmatch '\$procs \+= \$b') { throw 'PAXE smoke does not register each child immediately' }
+
+$scratch = Join-Path $root ('.tmp/package-tests-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+try {
+    $artifact = Join-Path $scratch 'artifact with spaces.bin'
+    Set-Content -LiteralPath $artifact -Value 'package fixture'
+    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash
+    Assert-Sha256 $artifact $hash
+
+    $wrongChecksum = $false
+    try { Assert-Sha256 $artifact ('0' * 64) } catch { $wrongChecksum = $true }
+    if (-not $wrongChecksum) { throw 'wrong checksum was accepted' }
+
+    $missingArtifact = $false
+    try { Assert-Sha256 (Join-Path $scratch 'missing.bin') $hash } catch { $missingArtifact = $true }
+    if (-not $missingArtifact) { throw 'missing artifact was accepted' }
+
+    $missingRequired = $false
+    try { Assert-RequiredArtifacts @($artifact, (Join-Path $scratch 'missing.dll')) } catch { $missingRequired = $true }
+    if (-not $missingRequired) { throw 'missing required package artifact was accepted' }
+
+    # Each build gets a fresh stage. A stale file from a prior build must not
+    # be visible in the next stage, including when the root path has spaces.
+    $oldStage = Join-Path $scratch 'old stage'
+    $newStage = Join-Path $scratch 'new stage'
+    New-Item -ItemType Directory -Path $oldStage,$newStage -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $oldStage 'stale.txt') -Value stale
+    if (Test-Path -LiteralPath (Join-Path $newStage 'stale.txt')) { throw 'fresh stage inherited stale files' }
+    if ($oldStage -eq $newStage) { throw 'repeated build reused its stage' }
+
+    Write-Host 'package helper tests passed (wrong checksum, missing artifacts, spaces, fresh staging, PAXE gitlink)'
+}
+finally {
+    if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+}

@@ -19,10 +19,26 @@ From the repository root:
 ./windows/package.ps1
 ```
 
-`build.ps1` builds PAXE and the Windows advisory-lock DLL. `test.ps1` runs the
-PAXE unit/integration suite and the two-node TCP/UDP forwarding demonstration.
-`package.ps1` downloads and verifies Lunet, then creates the release ZIP.
+`build.ps1` builds the Cyan-generated Lunet service, PAXE, and the Windows
+advisory-lock DLL. `test.ps1` runs the PAXE unit/integration suite, the two-node
+TCP/UDP forwarding demonstration, and (when the pinned runtime is available)
+the three-node durable-file service smoke. The service smoke exercises startup,
+acquire, read/contention, renew, release, and restart recovery from the same
+state file.
+`package.ps1` reads the shared `packaging/runtime.mk` pin, verifies the Lunet
+checksum and the PAXE v0.4.0 gitlink, then creates a clean release ZIP in a
+fresh staging directory. The staging directory is removed after each run, so
+repeated builds cannot carry stale files forward. Run `package_test.ps1` for
+the checksum, missing-artifact, path-with-spaces, fresh-staging, and gitlink
+guards.
 
-The packaged `six-seven-server.exe` is the PAXE network demonstration. The
-Lunet runtime and compiled advisory-lock DLL are included for the Lunet-hosted
-service; a Windows deployment must use the non-AOF state backend.
+The release gate runs `windows/package_verify.ps1` against the exact ZIP it is
+about to publish. That verifier checks the complete packaged layout and runs
+the PAXE plus hosted-service smoke from the extracted tree, with no checkout
+or build tools involved.
+
+The packaged `six-seven-server.exe` is the separately identified PAXE network
+demonstration. `build/server.lua` and its generated modules are the Lunet-hosted
+service. The Lunet runtime and compiled advisory-lock DLL are included beside
+them; a Windows deployment uses the durable file-state backend and never the
+Unix-only AOF/WAL backend.

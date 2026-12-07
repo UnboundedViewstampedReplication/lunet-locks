@@ -72,7 +72,7 @@ function M.main(argv_root: string, argv: {string}): integer
         if not shell.run(
             "cargo build --release --quiet --manifest-path "
                 .. shell.quote(fs.join(root, "ext/advisory_lock/Cargo.toml"))
-                .. " --bin lunet_locks_nuke"
+                .. " --features unix-tools --bin lunet_locks_nuke"
         ) then
             fail("could not build lunet_locks_nuke")
         end
