@@ -34,12 +34,12 @@ cp -R "$root/ext/advisory_lock/src" "$context/ext/advisory_lock/src"
 # toolchain (downloaded with its official SHA-256 verified), so the context
 # carries the subcrate's Rust wrapper and its zig/ source tree; the zig
 # caches stay behind — they are build state, not source.
-mkdir -p "$context/ext/lunet-locks-aof/zig"
-cp "$root/ext/lunet-locks-aof/Cargo.toml" "$root/ext/lunet-locks-aof/build.rs" \
-    "$context/ext/lunet-locks-aof/"
-cp "$root/ext/lunet-locks-aof/zig/build.zig" "$context/ext/lunet-locks-aof/zig/"
-cp -R "$root/ext/lunet-locks-aof/src" "$context/ext/lunet-locks-aof/src"
-cp -R "$root/ext/lunet-locks-aof/zig/src" "$context/ext/lunet-locks-aof/zig/src"
+mkdir -p "$context/ext/tbio-core/zig"
+cp "$root/ext/tbio-core/Cargo.toml" "$root/ext/tbio-core/build.rs" \
+    "$context/ext/tbio-core/"
+cp "$root/ext/tbio-core/zig/build.zig" "$context/ext/tbio-core/zig/"
+cp -R "$root/ext/tbio-core/src" "$context/ext/tbio-core/src"
+cp -R "$root/ext/tbio-core/zig/src" "$context/ext/tbio-core/zig/src"
 # The diagnosis-kit stage builds the demo crate (the lease-sequencer node,
 # the lease-client control client, the lease-load traffic generator) and the
 # std-only rtt_probe. Its dependency closure comes from the demo crate's own

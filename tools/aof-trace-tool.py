@@ -51,7 +51,7 @@ TAGS = {2: "2 Prepare", 3: "3 PrepareOk", 4: "4 Commit", 5: "5 StartViewChange",
         9: "9 GetState", 10: "10 NewState", 13: "13 Reincarnation"}
 
 DEFAULT_LIB = Path(__file__).parent.parent / (
-    "ext/lunet-locks-aof/zig/zig-out/lib/libtbio.dylib")
+    "ext/tbio-core/zig/zig-out/lib/libtbio.dylib")
 
 
 class FixtureDir(tempfile.TemporaryDirectory):
@@ -77,19 +77,19 @@ def as_lib(lib_or_path=None):
 
 def load(lib_path=None):
     lib = ctypes.CDLL(str(lib_path or os.environ.get("AOF_LIB") or DEFAULT_LIB))
-    lib.lunet_aof_iter_open.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
+    lib.tbio_aof_iter_open.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
                                         ctypes.POINTER(ctypes.c_void_p)]
-    lib.lunet_aof_iter_next.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+    lib.tbio_aof_iter_next.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
                                         ctypes.c_size_t,
                                         ctypes.POINTER(ctypes.c_size_t),
                                         ctypes.POINTER(ctypes.c_uint64)]
-    lib.lunet_aof_iter_next.restype = ctypes.c_int32
-    lib.lunet_aof_iter_close.argtypes = [ctypes.c_void_p]
-    lib.lunet_aof_open.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
+    lib.tbio_aof_iter_next.restype = ctypes.c_int32
+    lib.tbio_aof_iter_close.argtypes = [ctypes.c_void_p]
+    lib.tbio_aof_open.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
                                    ctypes.c_uint8, ctypes.POINTER(ctypes.c_void_p)]
-    lib.lunet_aof_append.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+    lib.tbio_aof_append.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
                                      ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64)]
-    lib.lunet_aof_close.argtypes = [ctypes.c_void_p]
+    lib.tbio_aof_close.argtypes = [ctypes.c_void_p]
     return lib
 
 
@@ -97,23 +97,23 @@ def open_writer(path, lib=None, force=False):
     lib = as_lib(lib)
     h = ctypes.c_void_p()
     p = str(path).encode()
-    rc = lib.lunet_aof_open(p, len(p), 1 if force else 0, ctypes.byref(h))
+    rc = lib.tbio_aof_open(p, len(p), 1 if force else 0, ctypes.byref(h))
     if rc != 0:
-        raise IOError(f"lunet_aof_open rc={rc}")
+        raise IOError(f"tbio_aof_open rc={rc}")
     return h
 
 
 def append(handle, data, lib=None):
     lib = as_lib(lib)
     op = ctypes.c_uint64(0)
-    rc = lib.lunet_aof_append(handle, data, len(data), ctypes.byref(op))
+    rc = lib.tbio_aof_append(handle, data, len(data), ctypes.byref(op))
     if rc != 0:
-        raise IOError(f"lunet_aof_append rc={rc}")
+        raise IOError(f"tbio_aof_append rc={rc}")
     return op.value
 
 
 def close_writer(handle, lib=None):
-    as_lib(lib).lunet_aof_close(handle)
+    as_lib(lib).tbio_aof_close(handle)
 
 
 # The test fixture lives and dies inside a context; production readers are
@@ -127,21 +127,21 @@ def iterate(path, lib=None):
     lib = as_lib(lib)
     it = ctypes.c_void_p()
     p = str(path).encode()
-    rc = lib.lunet_aof_iter_open(p, len(p), ctypes.byref(it))
+    rc = lib.tbio_aof_iter_open(p, len(p), ctypes.byref(it))
     if rc != 0:
-        raise IOError(f"lunet_aof_iter_open rc={rc}")
+        raise IOError(f"tbio_aof_iter_open rc={rc}")
     buf = ctypes.create_string_buffer(RECORD_MAX)
     n, op = ctypes.c_size_t(0), ctypes.c_uint64(0)
     try:
         while True:
-            rc = lib.lunet_aof_iter_next(it, buf, RECORD_MAX,
+            rc = lib.tbio_aof_iter_next(it, buf, RECORD_MAX,
                                          ctypes.byref(n), ctypes.byref(op))
             if rc <= 0:  # 0 = EOF or torn tail; < 0 = error code
                 break
             rec = buf.raw[: n.value]
             yield op.value, rec
     finally:
-        lib.lunet_aof_iter_close(it)
+        lib.tbio_aof_iter_close(it)
 
 
 def ns_of(record: bytes) -> int:

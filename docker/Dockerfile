@@ -34,8 +34,8 @@ RUN apt-get update \
     && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
     && rm -f /tmp/zig.tar.xz
 
-WORKDIR /app/ext/lunet-locks-aof/zig
-COPY ext/lunet-locks-aof/zig .
+WORKDIR /app/ext/tbio-core/zig
+COPY ext/tbio-core/zig .
 RUN case "$(dpkg --print-architecture)" in \
         amd64) zig_target=x86_64-linux-gnu; zig_cpu=baseline+aes+avx ;; \
         arm64) zig_target=aarch64-linux-gnu; zig_cpu=baseline+aes ;; \
@@ -81,14 +81,14 @@ ENV PAXE_SODIUM_LIB_DIR=/usr/local/lib
 WORKDIR /app
 COPY .cargo/config.toml /usr/local/cargo/config.toml
 COPY vendor /app/vendor
-COPY ext/lunet-locks-aof/Cargo.toml ext/lunet-locks-aof/build.rs /app/ext/lunet-locks-aof/
-COPY ext/lunet-locks-aof/src /app/ext/lunet-locks-aof/src
+COPY ext/tbio-core/Cargo.toml ext/tbio-core/build.rs /app/ext/tbio-core/
+COPY ext/tbio-core/src /app/ext/tbio-core/src
 COPY ext/advisory_lock/Cargo.toml ext/advisory_lock/Cargo.lock /app/ext/advisory_lock/
 
 FROM native-deps AS native
 
 WORKDIR /app
-COPY ext/lunet-locks-aof /app/ext/lunet-locks-aof
+COPY ext/tbio-core /app/ext/tbio-core
 COPY ext/advisory_lock /app/ext/advisory_lock
 RUN cargo clean --release --manifest-path /app/ext/advisory_lock/Cargo.toml \
         --package uvrr-core \
@@ -113,7 +113,7 @@ ENV LUNET_LOCKS_HEAD=${LUNET_LOCKS_HEAD}
 WORKDIR /app
 COPY .cargo/config-demo.toml /usr/local/cargo/config.toml
 COPY vendor-demo /app/vendor-demo
-COPY ext/lunet-locks-aof /app/ext/lunet-locks-aof
+COPY ext/tbio-core /app/ext/tbio-core
 COPY ext/advisory_lock /app/ext/advisory_lock
 COPY examples/lease-sequencer /app/examples/lease-sequencer
 COPY tools/rtt_probe.rs /app/tools/rtt_probe.rs

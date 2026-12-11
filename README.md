@@ -114,7 +114,7 @@ build, not a prod artifact. Both capture planes stream the same
 `from,to,{json}` replay tape; their split is [the Flight
 Recorder's](docs/src/flight-recorder.md) comparison table.
 
-`ext/lunet-locks-aof` vendors the AOF (append-only write-behind log) from
+`ext/tbio-core` vendors the AOF (append-only write-behind log) from
 [tigerbeetle/tigerbeetle](https://github.com/tigerbeetle/tigerbeetle)
 release tag 0.17.9 as a stripped Zig source tree behind a C ABI and this
 safe Rust wrapper: the standby learner streams the leader's
@@ -126,4 +126,4 @@ no copyleft obligation on the combined work; the pinned release's
 built for full disaster recovery of a database — and it is incubated here
 because downstream uvr-core applications will want exactly this
 standby/DR shape. Full system description, attribution, and the licence
-facts: [`ext/lunet-locks-aof/AOF.md`](ext/lunet-locks-aof/AOF.md).
+facts: [`ext/tbio-core/AOF.md`](ext/tbio-core/AOF.md).

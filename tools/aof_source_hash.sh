@@ -5,7 +5,7 @@
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-root=${1:-"$script_dir/../ext/lunet-locks-aof/zig/src"}
+root=${1:-"$script_dir/../ext/tbio-core/zig/src"}
 test -d "$root" || {
     echo "aof source directory does not exist: $root" >&2
     exit 2

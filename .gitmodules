@@ -1,5 +1,5 @@
-[submodule "ext/lunet-locks-aof"]
-	path = ext/lunet-locks-aof
+[submodule "ext/tbio-core"]
+	path = ext/tbio-core
 	url = git@github.com:lua-lunet/tbio-core.git
 [submodule "ext/paxe-core"]
 	path = ext/paxe-core

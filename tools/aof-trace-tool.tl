@@ -39,13 +39,13 @@ local ffi = require("ffi")
 
 ffi.cdef(
     [[
-int32_t lunet_aof_iter_open(const char* path, size_t path_len, void** out);
-int32_t lunet_aof_iter_next(void* it, char* out_data, size_t cap,
+int32_t tbio_aof_iter_open(const char* path, size_t path_len, void** out);
+int32_t tbio_aof_iter_next(void* it, char* out_data, size_t cap,
                             size_t* out_len, uint64_t* out_op);
-void lunet_aof_iter_close(void* it);
-int32_t lunet_aof_open(const char* path, size_t path_len, uint8_t force_flush, void** out);
-int32_t lunet_aof_append(void* file, const char* data, size_t len, uint64_t* out_op);
-int32_t lunet_aof_close(void* file);
+void tbio_aof_iter_close(void* it);
+int32_t tbio_aof_open(const char* path, size_t path_len, uint8_t force_flush, void** out);
+int32_t tbio_aof_append(void* file, const char* data, size_t len, uint64_t* out_op);
+int32_t tbio_aof_close(void* file);
 ]]
 )
 
@@ -81,12 +81,12 @@ local JSON_NULL = "json-null"
 -- exact cdata arithmetic past 2^53). cdata arrays carry the element
 -- type, the same convention src/advisory_lock.tl uses.
 local record Native
-    lunet_aof_iter_open: function(string, number, {any}): number
-    lunet_aof_iter_next: function(any, any, number, {number}, {any}): number
-    lunet_aof_iter_close: function(any)
-    lunet_aof_open: function(string, number, number, {any}): number
-    lunet_aof_append: function(any, string, number, {any}): number
-    lunet_aof_close: function(any): number
+    tbio_aof_iter_open: function(string, number, {any}): number
+    tbio_aof_iter_next: function(any, any, number, {number}, {any}): number
+    tbio_aof_iter_close: function(any)
+    tbio_aof_open: function(string, number, number, {any}): number
+    tbio_aof_append: function(any, string, number, {any}): number
+    tbio_aof_close: function(any): number
 end
 
 local record DebugInfo
@@ -101,7 +101,7 @@ local function default_lib(): string
     local dir = ((debug.getinfo(1, "S") as DebugInfo).source):match("^@(.+)/[^/]+$")
         or "."
     local suffix = ffi.os == "OSX" and "dylib" or "so"
-    return dir .. "/../ext/lunet-locks-aof/zig/zig-out/lib/libtbio." .. suffix
+    return dir .. "/../ext/tbio-core/zig/zig-out/lib/libtbio." .. suffix
 end
 
 local native = ffi.load(os.getenv("AOF_LIB") or default_lib()) as Native
@@ -126,9 +126,9 @@ end
 
 local function iter_open(path: string): any
     local out = ffi.new("void*[1]") as {any}
-    local rc = native.lunet_aof_iter_open(path, #path, out)
+    local rc = native.tbio_aof_iter_open(path, #path, out)
     if rc ~= 0 then
-        error("lunet_aof_iter_open rc=" .. tostring(rc))
+        error("tbio_aof_iter_open rc=" .. tostring(rc))
     end
     return out[0]
 end
@@ -158,9 +158,9 @@ local function summarize_one(path: string): Summary
     while true do
         -- rc: >0 = one record (the length is in len_out, NOT the return);
         -- 0 = EOF or torn tail; <0 = the named error code.
-        local rc = native.lunet_aof_iter_next(it, buffer, RECORD_MAX, len_out, op_out)
+        local rc = native.tbio_aof_iter_next(it, buffer, RECORD_MAX, len_out, op_out)
         if rc <= 0 then
-            native.lunet_aof_iter_close(it)
+            native.tbio_aof_iter_close(it)
             break
         end
         local frame = ffi.string(buffer, len_out[0] as integer)
@@ -343,26 +343,26 @@ end
 -- The test-fixture writer surface (the same C ABI the standby uses).
 local function open_writer(path: string): any
     local out = ffi.new("void*[1]") as {any}
-    local rc = native.lunet_aof_open(path, #path, 0, out)
+    local rc = native.tbio_aof_open(path, #path, 0, out)
     if rc ~= 0 then
-        error("lunet_aof_open rc=" .. tostring(rc))
+        error("tbio_aof_open rc=" .. tostring(rc))
     end
     return out[0]
 end
 
 local function append(handle: any, data: string): number
     local op = ffi.new("uint64_t[1]") as {any}
-    local rc = native.lunet_aof_append(handle, data, #data, op)
+    local rc = native.tbio_aof_append(handle, data, #data, op)
     if rc ~= 0 then
-        error("lunet_aof_append rc=" .. tostring(rc))
+        error("tbio_aof_append rc=" .. tostring(rc))
     end
     return tonumber(op[0])
 end
 
 local function close_writer(handle: any)
-    local rc = native.lunet_aof_close(handle)
+    local rc = native.tbio_aof_close(handle)
     if rc ~= 0 then
-        error("lunet_aof_close rc=" .. tostring(rc))
+        error("tbio_aof_close rc=" .. tostring(rc))
     end
 end
 
@@ -931,11 +931,11 @@ local function export_series(
     for _, path in ipairs(wanted_names) do
         local it = iter_open(path)
         while true do
-            local rc = native.lunet_aof_iter_next(
+            local rc = native.tbio_aof_iter_next(
                 it, buffer, RECORD_MAX, len_out, op_out
             )
             if rc <= 0 then
-                native.lunet_aof_iter_close(it)
+                native.tbio_aof_iter_close(it)
                 break
             end
             local frame = ffi.string(buffer, len_out[0] as integer)
@@ -1410,11 +1410,11 @@ aof_noise_rows = function(dir_path: string, hb_ms: number): {{string: any}}
     for _, path in ipairs(aof_names(dir_path)) do
         local it = iter_open(path)
         while true do
-            local rc = native.lunet_aof_iter_next(
+            local rc = native.tbio_aof_iter_next(
                 it, buffer, RECORD_MAX, len_out, op_out
             )
             if rc <= 0 then
-                native.lunet_aof_iter_close(it)
+                native.tbio_aof_iter_close(it)
                 break
             end
             local frame = ffi.string(buffer, len_out[0] as integer)

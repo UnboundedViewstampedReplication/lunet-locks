@@ -80,7 +80,7 @@ any torn tail, and resumes appending.
 ## Rotation at (re)start
 
 The ui-tape the non-voting telemetry nodes write through the
-vendored TigerBeetle store (`ext/lunet-locks-aof`, the
+vendored TigerBeetle store (`ext/tbio-core`, the
 `{unix_epoch_seconds}.aof` naming) ROTATES at every (re)start: a NEW
 active file opens under a fresh unix-epoch name and the pre-existing
 series is left in place for the ADMIN to prune — no startup sweep deletes rotated files on

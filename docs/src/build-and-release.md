@@ -25,7 +25,7 @@
   target libgcc included (`[target.x86_64-unknown-linux-gnu] linker =
   "x86_64-linux-gnu-gcc"` in the image's cargo config).
 - **The vendored AOF's zig compiles its explicit target.** The Rust
-  build script of `ext/lunet-locks-aof` runs the pinned Zig 0.14.1
+  build script of `ext/tbio-core` runs the pinned Zig 0.14.1
   toolchain (the aarch64 one, running natively) and, for a cross
   invocation, takes the target from `TBIO_TARGET` (the
   build's rust target triple, e.g. `x86_64-linux-gnu`); without it the

@@ -3,7 +3,7 @@
 # and flight-recorder shapes, both triples). All of it runs natively in
 # an aarch64 container: rustc emits x86 codegen natively, clang+lld link
 # through the cross sysroot, and the vendored AOF's zig compiles its
-# target with -Dtarget (see ext/lunet-locks-aof/build.rs). No RUN step
+# target with -Dtarget (see ext/tbio-core/build.rs). No RUN step
 # in this image executes x86 code, so no emulation (binfmt) is ever
 # needed, and the classic non-BuildKit layer cache is the cache: the
 # manifests-first deps stage survives until a lockfile or member
@@ -116,10 +116,10 @@ FROM toolchain AS deps
 # the layer, not repo truth). Both triples compile on top of empty stub
 # sources, so a source change recompiles only the three own crates.
 WORKDIR /srv
-COPY ext/lunet-locks-aof/Cargo.toml ext/lunet-locks-aof/build.rs \
-     ext/lunet-locks-aof/
-COPY ext/lunet-locks-aof/src ext/lunet-locks-aof/src
-COPY ext/lunet-locks-aof/zig ext/lunet-locks-aof/zig
+COPY ext/tbio-core/Cargo.toml ext/tbio-core/build.rs \
+     ext/tbio-core/
+COPY ext/tbio-core/src ext/tbio-core/src
+COPY ext/tbio-core/zig ext/tbio-core/zig
 COPY ext/advisory_lock/Cargo.toml ext/advisory_lock/
 COPY examples/lease-sequencer/Cargo.toml examples/lease-sequencer/Cargo.lock \
      examples/lease-sequencer/build.rs \
