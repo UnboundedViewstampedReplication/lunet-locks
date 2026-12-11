@@ -20,8 +20,8 @@ secrets/jumpbox.txt
 secrets/waw-rig.txt
 
 # The vendored AOF subcrate: zig build artifacts and the cdylib output.
-ext/lunet-locks-aof/zig/.zig-cache/
-ext/lunet-locks-aof/zig/zig-out/
+ext/tbio-core/zig/.zig-cache/
+ext/tbio-core/zig/zig-out/
 
 # Python bytecode from the disk harness runs.
 __pycache__/

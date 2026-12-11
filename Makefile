@@ -223,16 +223,16 @@ release-images:
 # Native extensions: one Rust crate per directory under ext/.
 ext: ext-test
 	cargo build --release --manifest-path ext/advisory_lock/Cargo.toml
-	cargo build --release --manifest-path ext/lunet-locks-aof/Cargo.toml
+	cargo build --release --manifest-path ext/tbio-core/Cargo.toml
 	cargo build --release --manifest-path ext/paxe-core/Cargo.toml
 	cargo build --release --manifest-path ext/lock_feed/Cargo.toml
 
 ext-check:
 	cargo fmt --manifest-path ext/advisory_lock/Cargo.toml -- --check
 	cargo clippy --manifest-path ext/advisory_lock/Cargo.toml --all-targets -- -D warnings
-	cargo fmt --manifest-path ext/lunet-locks-aof/Cargo.toml -- --check
-	cargo clippy --manifest-path ext/lunet-locks-aof/Cargo.toml --all-targets -- -D warnings
-	mise exec -- zig fmt --check ext/lunet-locks-aof/zig/src
+	cargo fmt --manifest-path ext/tbio-core/Cargo.toml -- --check
+	cargo clippy --manifest-path ext/tbio-core/Cargo.toml --all-targets -- -D warnings
+	mise exec -- zig fmt --check ext/tbio-core/zig/src
 	cargo fmt --manifest-path ext/paxe-core/Cargo.toml -- --check
 	cargo clippy --manifest-path ext/paxe-core/Cargo.toml --all-targets -- -D warnings
 	cargo fmt --manifest-path ext/lock_feed/Cargo.toml -- --check
@@ -263,8 +263,8 @@ ext-test: ext-check
 	# is the environment the contract prices; the crate's remaining
 	# targets are deterministic under either threading.
 	RUST_TEST_THREADS=1 cargo test --manifest-path ext/advisory_lock/Cargo.toml
-	cargo test --manifest-path ext/lunet-locks-aof/Cargo.toml
-	cd ext/lunet-locks-aof/zig && mise exec -- zig build test $(ZIG_TEST_FLAGS)
+	cargo test --manifest-path ext/tbio-core/Cargo.toml
+	cd ext/tbio-core/zig && mise exec -- zig build test $(ZIG_TEST_FLAGS)
 	cargo test --manifest-path ext/paxe-core/Cargo.toml
 	cargo test --manifest-path ext/lock_feed/Cargo.toml
 

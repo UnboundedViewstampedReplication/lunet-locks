@@ -13,15 +13,15 @@ this audit" instead of asserted.
 
 | Path | Upstream | Version | Licence |
 |---|---|---|---|
-| `ext/lunet-locks-aof/zig/src/` | [tigerbeetle/tigerbeetle](https://github.com/tigerbeetle/tigerbeetle) | release tag `0.17.9` (the AOF strip; file map in `ext/lunet-locks-aof/VENDORED.md`) | Apache-2.0 (see `ext/lunet-locks-aof/LICENSE-TigerBeetle`) |
+| `ext/tbio-core/zig/src/` | [tigerbeetle/tigerbeetle](https://github.com/tigerbeetle/tigerbeetle) | release tag `0.17.9` (the AOF strip; file map in `ext/tbio-core/VENDORED.md`) | Apache-2.0 (see `ext/tbio-core/LICENSE-TigerBeetle`) |
 
 The vendored tree carries only the AOF code path and its minimal
 dependency closure, compiled to a C-ABI cdylib behind the safe Rust
-wrapper (`ext/lunet-locks-aof`, `links = "lunet_locks_aof"`). Upstream
+wrapper (`ext/tbio-core`, `links = "tbio"`). Upstream
 licence facts verified against the pinned ref's `LICENSE` (Apache License
 2.0). The system description, attribution block, and the licence
 correction to the item spec's AGPL premise are in
-`ext/lunet-locks-aof/AOF.md`.
+`ext/tbio-core/AOF.md`.
 
 | Path | Upstream | Version | Licence |
 |---|---|---|---|

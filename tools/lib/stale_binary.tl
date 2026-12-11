@@ -111,7 +111,7 @@ end
 
 local CDYLIB_SOURCES = {
     "ext/advisory_lock",
-    "ext/lunet-locks-aof",
+    "ext/tbio-core",
     ".cargo",
     "rust-toolchain.toml",
 }
@@ -120,7 +120,7 @@ local CDYLIB_SOURCES = {
 local LEASE_SOURCES = {
     "examples/lease-sequencer",
     "ext/advisory_lock",
-    "ext/lunet-locks-aof",
+    "ext/tbio-core",
     ".cargo",
     "rust-toolchain.toml",
 }
@@ -244,7 +244,7 @@ end
 
 -- The newest file under each source root, as tracked plus
 -- untracked-not-ignored: the files a build can read. A source root that is
--- itself a checkout (the `ext/lunet-locks-aof` submodule) is asked where it
+-- itself a checkout (the `ext/tbio-core` submodule) is asked where it
 -- lives, because the parent index names a submodule as one gitlink and
 -- would hide every file inside it.
 local function newest_source(root: string, sources: {string}): string, integer, integer
@@ -521,7 +521,7 @@ function M.standby_stack(root: string): Profile
         "ext/lock_feed",
         "examples/lease-sequencer",
         "ext/advisory_lock",
-        "ext/lunet-locks-aof",
+        "ext/tbio-core",
         ".cargo",
         "rust-toolchain.toml",
     }

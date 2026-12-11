@@ -171,7 +171,7 @@ does not take over within five seconds. Logs and node process state are kept in
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
 `uvr-core` source at tag `v0.16.0` into the vendor directory — and the
-`ext/lunet-locks-aof` subcrate source, so the image build fetches
+`ext/tbio-core` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig
 0.14.1 toolchain and downloads its own SHA-256-verified Linux Lunet
