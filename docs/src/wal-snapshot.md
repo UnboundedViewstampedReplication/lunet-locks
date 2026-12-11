@@ -1,7 +1,7 @@
 # The WAL lock snapshot store
 
 The lock table's persistence artefact is a **two-stream double-ring rotating
-WAL**: a Zig engine in [tbio-core](https://github.com/lua-lunet/tbio-core)
+WAL**: a Zig engine in [tbio-core](https://github.com/UnboundedViewstampedReplication/tbio-core)
 behind a C ABI, wrapped by a thin Rust `StateStore` implementation, driven
 by the libuv loop. It exists so a node's lock table survives a clean stop
 and restart without replaying anything, at advisory-lock scale: ~100 live
