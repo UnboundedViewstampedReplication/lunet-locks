@@ -275,9 +275,9 @@ RUN dpkg --add-architecture amd64 \
     && test -f /out/amd64-rootfs/usr/lib/x86_64-linux-gnu/libluajit-5.1.so.2 \
     && test -x /out/amd64-rootfs/usr/sbin/chronyd \
     && curl --fail --location --retry 3 \
-        "https://github.com/lua-lunet/lunet/releases/download/v0.10.0/lunet-linux-amd64.tar.gz" \
+        "https://github.com/lua-lunet/lunet/releases/download/v0.21.6/lunet-linux-amd64.tar.gz" \
         --output /tmp/lunet.tar.gz \
-    && echo "979acc8669d644fd2276d328016f7a54916b444b652452abd6cd16fcbbe8ba94  /tmp/lunet.tar.gz" | sha256sum -c - \
+    && echo "371a21c881f1c671e40dc3fe8af55af4b273bbb1a986acebf193afe910fbdfcd  /tmp/lunet.tar.gz" | sha256sum -c - \
     && mkdir -p /out/amd64-rootfs/opt/lunet \
     && tar -xzf /tmp/lunet.tar.gz -C /out/amd64-rootfs/opt/lunet \
     && test -x /out/amd64-rootfs/opt/lunet/lunet-run \

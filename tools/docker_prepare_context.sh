@@ -12,6 +12,9 @@ test -d "$context" || {
     echo "docker context directory does not exist: $context" >&2
     exit 2
 }
+# A Docker build accepts the context only after the final ready state is
+printf 'preparing\n' >"$context/.context-ready"
+
 test -d "$root/build" || {
     echo "missing Cyan output; run make build first" >&2
     exit 2
@@ -58,3 +61,4 @@ sed "s|directory = \".*\"|directory = \"/app/vendor-demo\"|" \
 cp -R "$root/build" "$context/build"
 mkdir -p "$context/docker"
 cp "$root/docker/Dockerfile" "$root/docker/entrypoint.sh" "$root/docker/cluster.jsonl" "$context/docker/"
+printf 'ready\n' >"$context/.context-ready"

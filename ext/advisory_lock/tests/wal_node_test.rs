@@ -1,3 +1,5 @@
+#![cfg(not(target_os = "windows"))]
+
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};

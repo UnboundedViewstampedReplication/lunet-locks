@@ -39,6 +39,16 @@ files (`n1.<date>.log`) and the runner runs blind.
 - Python stays for data mining (percentiles, plots, extraction of
   analysis series) and is not used for orchestration.
 
+`tools/dangling.lua` resolves the checkout root from its own executable path
+and lists matching processes without changing them. `--kill` removes only
+matching processes outside the caller's parent chain, after rechecking their
+process identity. Windows enumerates processes with Toolhelp, reads command
+lines through the native process information APIs, and validates creation time
+on the same process handle used for termination. Linux and macOS enumerate
+through `ps`; Unix termination sends `TERM` and escalates to `KILL` after a
+bounded wait. Windows command lines that the operating system denies are
+omitted, so inaccessible processes cannot become kill candidates.
+
 ## The Flight Recorder build
 
 The Flight Recorder is a cargo feature, OFF by default; the prod path is
@@ -111,12 +121,12 @@ make lint            # reject unformatted Teal
 make build           # Rust checks/tests/release cdylib, then Cyan output
 make check           # build, all Teal type checks, and the Teal suite
 make test            # the same gate under its validation name
-make lunet-runtime   # fetch and verify Lunet v0.10.0 locally
+make lunet-runtime   # fetch and verify Lunet v0.21.6 locally
 make smoke           # build and run the three-process service smoke test
 make simulation      # 30s TCP-NDJSON three-datacenter lease failover demo
 make simulation-test # focused std-Rust simulator unit tests
 make bench           # the on-the-bench harness (see bench-harness.md)
-make docker-build    # plain Docker image, including Linux Lunet v0.10.0
+make docker-build    # plain Docker image, including Linux Lunet v0.21.6
 make docker-simulation # the same 30s simulation against a stable Docker cluster
 make sanity          # the build-confirmation gate: clean commit + colima cross-check both triples
 make build-proof     # the RELEASE dual-arch image gate (prod + flight binaries, no qemu)
@@ -124,11 +134,11 @@ make release-images TAG=vX.Y.Z # the full release image flow, through the ghcr.i
 make docs            # render the Zensical site
 ```
 
-`make lunet-runtime` downloads the host-specific official Lunet `v0.10.0`
-archive, verifies its SHA-256, and extracts it into `.lunet/v0.10.0/`. The
-service and smoke test always use `.lunet/v0.10.0/lunet-run`; they do not use a
+`make lunet-runtime` downloads the host-specific official Lunet `v0.21.6`
+archive, verifies its SHA-256, and extracts it into `.lunet/v0.21.6/`. The
+service and smoke test always use `.lunet/v0.21.6/lunet-run`; they do not use a
 runtime from `PATH`. The shipped LuaCATS/Teal runtime documentation is at
-`.lunet/v0.10.0/types/`.
+`.lunet/v0.21.6/types/`.
 
 `make smoke` starts three local nodes from a four-line deployment
 descriptor, connects through a nonleader, and covers acquire, GET,
@@ -143,7 +153,7 @@ timeline as measured. Temporary logs and process state live under
 `.tmp/`; the downloaded runtime does not.
 
 `make simulation` starts the same fixed three-node topology using only
-`.lunet/v0.10.0/lunet-run`, then drives it through the TCP NDJSON client API for
+`.lunet/v0.21.6/lunet-run`, then drives it through the TCP NDJSON client API for
 30 seconds. The std-Rust harness starts `DC1-0001`, `DC2-0001`, and
 `DC3-0001` with durable client ids 10001, 20001, and 30001, respectively.
 They GET before SET, renew their 1,000 ms lease every 900 ms, and contend for
@@ -160,15 +170,24 @@ does not take over within five seconds. Logs and node process state are kept in
 `make docker-simulation` first assembles a disposable Cargo-vendored context,
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
-`uvr-core` source at tag `v0.14.0` into the vendor directory — and the
+`uvr-core` source at tag `v0.16.0` into the vendor directory — and the
 `ext/tbio-core` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig
 0.14.1 toolchain and downloads its own SHA-256-verified Linux Lunet
-v0.10.0 runtime, compiles the native adapter for the Docker daemon's
+v0.21.6 runtime, compiles the native adapter for the Docker daemon's
 architecture, and contains Cyan output. The target builds and runs
 only for that native daemon platform, then verifies that the image matches it;
 it does not request cross-platform emulation.
+
+The example crate's lockfile includes target-specific dependencies from its
+local path dependencies, including Windows dependencies that are inactive on
+Linux. `cargo vendor --locked` therefore verifies the complete graph without
+changing the lockfile. Context preparation marks the context `preparing` before
+writing files and `ready` only after vendoring and source assembly finish; the
+Dockerfile rejects any context that did not reach the ready state. Run
+`tests/docker_context_test.sh <context-dir>` to verify a preflight or vendor
+failure leaves the context rejected.
 
 The command creates an isolated Docker bridge with fixed internal addresses
 for n1/n2/n3, one named Docker volume per container for its durable state

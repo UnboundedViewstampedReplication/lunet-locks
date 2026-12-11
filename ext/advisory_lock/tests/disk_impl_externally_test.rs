@@ -149,9 +149,28 @@ fn delegation_behaves_like_the_std_implementation() {
     drop(opened);
     disk.remove_file(&moved).expect("the unlink answers");
     assert!(!disk.exists(&moved));
-    disk.sync_path(&dir).expect("the directory fsync answers");
+    if cfg!(unix) {
+        disk.sync_path(&dir).expect("the directory fsync answers");
+    }
     disk.remove_dir_all(&dir).expect("the removal answers");
     assert!(!disk.exists(&dir));
+}
+
+#[cfg(windows)]
+#[test]
+fn std_disk_rename_replaces_an_existing_destination() {
+    let dir = scratch("replace-rename");
+    let source = dir.join("source");
+    let destination = dir.join("destination");
+    fs::write(&source, b"new").expect("the source writes");
+    fs::write(&destination, b"old").expect("the destination writes");
+
+    StdDisk
+        .rename(&source, &destination)
+        .expect("rename replaces destination");
+
+    assert!(!source.exists());
+    assert_eq!(fs::read(&destination).expect("destination reads"), b"new");
 }
 
 #[test]

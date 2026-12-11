@@ -9,6 +9,11 @@ license = "Apache-2.0"
 name = "lunet_advisory_lock"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "lunet_locks_nuke"
+path = "src/bin/lunet_locks_nuke.rs"
+required-features = ["unix-tools"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,6 +36,7 @@ tbio-core = { path = "../tbio-core", features = ["static"] }
 
 [features]
 default = ["io-uring"]
+unix-tools = []
 # Linux appends go through an io_uring ring (page-cached buffered writes;
 # no O_DIRECT/O_SYNC). On non-Linux targets the feature is inert and the
 # writer thread uses plain buffered write_all.
@@ -45,6 +51,9 @@ io-uring = ["dep:io-uring"]
 flight-recorder = []
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring = { version = "0.7", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = "1.11.0"

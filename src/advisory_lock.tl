@@ -1,5 +1,6 @@
 local cluster_config = require("cluster_config")
 local ffi = require("ffi")
+local native_loader = require("native_loader")
 
 ffi.cdef(
     [[
@@ -129,16 +130,15 @@ local record DebugInfo
 end
 
 local function load_native(): Native
-    local path = os.getenv("LUNET_ADVISORY_LOCK_LIB")
-    if path == nil or path == "" then
-        local suffix = ffi.os == "OSX" and "dylib" or "so"
-        local source = (debug.getinfo(1, "S") as DebugInfo).source
-        local dir = source:match("^@(.+)/[^/]+$") or "."
-        path = dir
-            .. "/../ext/advisory_lock/target/release/liblunet_advisory_lock."
-            .. suffix
-    end
-    return ffi.load(path) as Native
+    local source = (debug.getinfo(1, "S") as DebugInfo).source
+    local path = native_loader.resolve(
+        source, os.getenv("LUNET_ADVISORY_LOCK_LIB"), ffi.os
+    )
+    -- LuaJIT's loader includes the attempted path in its native error. Keep
+    -- the resolved path explicit here so a package or operator override is
+    -- always diagnosable from the call site.
+    local library = ffi.load(path)
+    return library as Native
 end
 
 local native = load_native()

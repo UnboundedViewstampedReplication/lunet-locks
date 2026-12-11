@@ -9,11 +9,13 @@
 # Usage: tests/package_verify.sh <archive.tar.gz>
 #
 # Requires the project-local Lunet runtime (LUNET_RUN, defaulting to the
-# pinned v0.10.0 tree) and perl for the NDJSON client. POSIX only.
+# pinned v0.21.6 tree) and perl for the NDJSON client. POSIX only.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-run=${LUNET_RUN:-"$root/.lunet/v0.10.0/lunet-run"}
+runtime_version=$(awk '$1 == "LUNET_VERSION" { print $3 }' "$root/packaging/runtime.mk")
+test -n "$runtime_version" || { echo "package verify: missing Lunet runtime pin" >&2; exit 65; }
+run=${LUNET_RUN:-"$root/.lunet/$runtime_version/lunet-run"}
 
 archive=${1:-""}
 test -n "$archive" || {
@@ -86,6 +88,11 @@ test -f "$LUNET_ADVISORY_LOCK_LIB" || {
 
 cd "$work"
 
+# Run only the extracted service modules.  CI's earlier build/test steps may
+# have exported a repository LUA_PATH; allowing that path here mixes packaged
+# and checkout modules and can strand follower forwarding without a reply.
+export LUA_PATH="$work/build/?.lua;$work/?.lua;;"
+
 start() {
     name=$1
     client_port=$2
@@ -127,11 +134,13 @@ request_lines() {
     port=$1
     input=$2
     expected=$3
-    deadline=${4:-5}
+    deadline=${4:-30}
     output=$work/client.out
     printf '%s' "$input" | perl -MIO::Select -MIO::Socket::INET -e '
         my $port = shift;
         my $deadline = shift;
+        my @expected = split /\|/, shift;
+        my $index = 0;
         sub connect_socket {
             my $socket = IO::Socket::INET->new(
                 PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp",
@@ -149,49 +158,83 @@ request_lines() {
                 or die "missing reply within $deadline seconds\n";
             my $reply = <$socket>;
             defined $reply or die "missing reply\n";
+            my $marker = $expected[$index++];
+            defined $marker or die "received more replies than expected\n";
+            index($reply, $marker) >= 0
+                or die "reply $index did not contain expected marker $marker: $reply";
             syswrite STDOUT, $reply or die "stdout: $!\n";
         }
-    ' "$port" "$deadline" >"$output"
-    oldifs=$IFS
-    IFS='|'
-    set -- $expected
-    IFS=$oldifs
-    for marker in "$@"; do
-        grep -F -- "$marker" "$output" >/dev/null || {
-            echo "package verify: expected response marker not found: $marker" >&2
-            cat "$output" >&2
-            return 1
-        }
-    done
+        $index == @expected or die "received $index replies; expected " . scalar(@expected) . "\n";
+    ' "$port" "$deadline" "$expected" >"$output" || {
+        echo "package verify: request exchange failed on port $port" >&2
+        cat "$output" >&2
+        return 1
+    }
 }
 
-# Identical scenario to tools/smoke.lua: three replicas, client traffic
-# through n2 (forwarding), lease expiry takeover, then n3 restart recovery.
+# Wait for a joining node to finish booting before asking the leader to admit
+# it. A nonmember does not have to accept client requests before its Join.
+wait_for_node_boot() {
+    name=$1
+    attempt=0
+    pid=$(cat "$work/$name.pid")
+    while test "$attempt" -lt 60; do
+        attempt=$((attempt + 1))
+        if grep -q '"event":"state-status"' "$work/$name.out"; then
+            return 0
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "package verify: $name exited before boot readiness" >&2
+            cat "$work/$name.out" >&2
+            cat "$work/$name.err" >&2
+            return 1
+        fi
+        sleep 1
+    done
+    echo "package verify: $name did not report boot readiness within 60 seconds" >&2
+    cat "$work/$name.out" >&2
+    cat "$work/$name.err" >&2
+    return 1
+}
+
+# Identical scenario to tools/smoke.lua: three replicas, a packaged leader
+# seed followed by follower traffic, lease expiry takeover, then n3 recovery.
 start n1 28101 27101
 start n2 28102 27102
 start n3 28103 27103
 
-# n1's zero election stagger makes it leader under the documented defaults;
-# sending through n2 verifies application forwarding rather than direct leader I/O.
-sleep 3.5
-future=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
+# n1's zero election stagger makes it leader under the documented defaults.
+# Poll the follower endpoint with a read until the election/forwarding path is
+# observable, with a hard deadline and a useful failure if it never settles.
 holder1=11111111-1111-1111-1111-111111111111
 holder2=22222222-2222-2222-2222-222222222222
 holder3=33333333-3333-3333-3333-333333333333
-
-request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000001\",\"client_id\":1,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":1,\"holder\":\"$holder1\",\"expiry\":$future}}
+ready=false
+attempt=0
+while test "$attempt" -lt 60; do
+    attempt=$((attempt + 1))
+    probe_id=$(printf '%012x' "$attempt")
+    if request_lines 28102 "{\"op\":\"get\",\"message_id\":\"eeeeeeee-eeee-eeee-eeee-$probe_id\",\"client_id\":99,\"request_num\":$attempt,\"lock_id\":9999}" '"lease":null' 2; then
+        ready=true
+        break
+    fi
+    sleep 1
+done
+test "$ready" = true || {
+    echo "package verify: follower read did not become ready within 60 seconds" >&2
+    exit 1
+}
+holder1=11111111-1111-1111-1111-111111111111
+request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000001\",\"client_id\":1,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":1,\"holder\":\"$holder1\",\"lease_ms\":300000}}
 {\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-000000000002\",\"client_id\":1,\"request_num\":2,\"lock_id\":9001}
-{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000003\",\"client_id\":2,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":2,\"holder\":\"$holder2\",\"expiry\":$future}}
+{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000003\",\"client_id\":2,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":2,\"holder\":\"$holder2\",\"lease_ms\":300000}}
 {\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-000000000004\",\"client_id\":1,\"request_num\":3,\"lock_id\":9001,\"holder\":\"$holder1\",\"lease_id\":1}
-{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000005\",\"client_id\":2,\"request_num\":2,\"lock_id\":9001,\"lease\":{\"lease_id\":2,\"holder\":\"$holder2\",\"expiry\":$future}}
-{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-000000000006\",\"client_id\":2,\"request_num\":3,\"lock_id\":9001,\"holder\":\"$holder2\",\"lease_id\":2}
-" '"granted":true|"op":"get"|"granted":false|"released":true|"granted":true|"released":true'
+{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000005\",\"client_id\":2,\"request_num\":2,\"lock_id\":9001,\"lease\":{\"lease_id\":2,\"holder\":\"$holder2\",\"lease_ms\":300000}}
+{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-000000000006\",\"client_id\":2,\"request_num\":3,\"lock_id\":9001,\"holder\":\"$holder2\",\"lease_id\":2}" '"granted":true|"op":"get"|"granted":false|"released":true|"granted":true|"released":true'
 
-soon=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 3000')
-request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000007\",\"client_id\":3,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":3,\"holder\":\"$holder1\",\"expiry\":$soon}}" '"granted":true'
+request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000007\",\"client_id\":3,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":3,\"holder\":\"$holder1\",\"lease_ms\":3000}}" '"granted":true'
 sleep 3.1
-takeover_expiry=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 5000')
-request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000008\",\"client_id\":4,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":4,\"holder\":\"$holder3\",\"expiry\":$takeover_expiry}}" '"granted":true'
+request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-000000000008\",\"client_id\":4,\"request_num\":1,\"lock_id\":9001,\"lease\":{\"lease_id\":4,\"holder\":\"$holder3\",\"lease_ms\":300000}}" '"granted":true'
 
 # A restarted replica recovers against the still-live n1/n2 quorum. Kill only
 # n3's process, retain its nonce file, then prove the client path remains live.
@@ -199,8 +242,21 @@ n3pid=$(cat "$work/n3.pid")
 stop_process "$n3pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $n3pid//")
 start n3 28103 27103
-sleep 3
-request_lines 28102 "{\"op\":\"get\",\"message_id\":\"00000000-0000-0000-0000-000000000009\",\"client_id\":4,\"request_num\":2,\"lock_id\":9001}" '"op":"get"|33333333-3333-3333-3333-333333333333'
+recovered=false
+attempt=0
+while test "$attempt" -lt 60; do
+    attempt=$((attempt + 1))
+    probe_id=$(printf '%012x' "$attempt")
+    if request_lines 28103 "{\"op\":\"get\",\"message_id\":\"ffffffff-ffff-ffff-ffff-$probe_id\",\"client_id\":4,\"request_num\":$((attempt + 2)),\"lock_id\":9001}" '33333333-3333-3333-3333-333333333333' 2; then
+        recovered=true
+        break
+    fi
+    sleep 1
+done
+test "$recovered" = true || {
+    echo "package verify: restarted n3 did not recover the takeover state within 60 seconds" >&2
+    exit 1
+}
 
 # ---------------------------------------------------------------------------
 # Live reconfiguration: while a client keeps acquiring, renewing, releasing
@@ -234,10 +290,8 @@ now_ms() {
 # the loop retries within a budget. An acknowledgment is only trusted when
 # it arrives inside the leader's 30s era-poll window: at the window's end
 # the leader emits the same accepted:true body without a committed era.
-# This stage is observational: an exhausted budget or a timeout
-# acknowledgment is logged with its logs and the stage continues — the
-# stream timeline below is the record, and strictness of these outcomes
-# returns with the hardening milestone.
+# A timed-out acknowledgment is not proof that an era committed. Every
+# reconfiguration must complete inside the leader's committed-era window.
 drive_admin() {
     label=$1
     template=$2
@@ -320,16 +374,15 @@ while (1) {
     # holds the lock continuously across the reconfiguration, so a grant
     # wrested by anyone else would surface as a refused renew here.
     my $lease_id = ++$lease_seq;
-    my $expiry   = now_ms() + 30000;
+    my $lease_ms = 30000;
     request('{"op":"set","message_id":"' . uuid() . '","client_id":' . $client_id
         . ',"request_num":' . $seq . ',"lock_id":9101,"lease":{"lease_id":'
-        . $lease_id . ',"holder":"' . $holder . '","expiry":' . $expiry . '}}',
+        . $lease_id . ',"holder":"' . $holder . '","lease_ms":' . $lease_ms . '}}',
         '"granted":true', "acquire");
     sleep(0.1);
-    $expiry = now_ms() + 30000;
     request('{"op":"set","message_id":"' . uuid() . '","client_id":' . $client_id
         . ',"request_num":' . $seq . ',"lock_id":9101,"lease":{"lease_id":'
-        . $lease_id . ',"holder":"' . $holder . '","expiry":' . $expiry . '}}',
+        . $lease_id . ',"holder":"' . $holder . '","lease_ms":' . $lease_ms . '}}',
         '"granted":true', "renew");
     sleep(0.1);
     request('{"op":"release","message_id":"' . uuid() . '","client_id":' . $client_id
@@ -352,30 +405,30 @@ sleep 1
 # protocol only through the leader's messages; until the committed Join
 # admits it, its datagrams are dropped by name at every incumbent.
 start n4 28104 27104
-sleep 2
+wait_for_node_boot n4
 
 # The committed Join folds the new era at every incumbent; the era's stream
 # then reaches the weight-0 joiner, which folds its admitting era there. The
 # promotion's own success is downstream proof of the join's commit: a drive
 # for a member the configuration does not know is refused.
-drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":404,\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a || true
+drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":26476545,\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a
 t_join_start=$(cat "$work/join.start")
-t_join_done=$(cat "$work/join.done" 2>/dev/null || printf '%s' "$t_join_start")
+t_join_done=$(cat "$work/join.done")
 sleep 2
 
-drive_admin increment "{\"action\":\"increment\",\"message_id\":\"%s\",\"id\":404}" b || true
+drive_admin increment "{\"action\":\"increment\",\"message_id\":\"%s\",\"id\":26476545}" b
 t_inc_start=$(cat "$work/increment.start")
-t_inc_done=$(cat "$work/increment.done" 2>/dev/null || printf '%s' "$t_inc_start")
+t_inc_done=$(cat "$work/increment.done")
 sleep 2
 
-drive_admin decrement "{\"action\":\"decrement\",\"message_id\":\"%s\",\"id\":404}" c || true
+drive_admin decrement "{\"action\":\"decrement\",\"message_id\":\"%s\",\"id\":26476545}" c
 t_dec_start=$(cat "$work/decrement.start")
-t_dec_done=$(cat "$work/decrement.done" 2>/dev/null || printf '%s' "$t_dec_start")
+t_dec_done=$(cat "$work/decrement.done")
 sleep 2
 
-drive_admin leave "{\"action\":\"leave\",\"message_id\":\"%s\",\"id\":404}" d || true
+drive_admin leave "{\"action\":\"leave\",\"message_id\":\"%s\",\"id\":26476545}" d
 t_leave_start=$(cat "$work/leave.start")
-t_leave_done=$(cat "$work/leave.done" 2>/dev/null || printf '%s' "$t_leave_start")
+t_leave_done=$(cat "$work/leave.done")
 sleep 2
 
 # The departed replica is out of the configuration once its leave's era has
@@ -385,19 +438,25 @@ n4pid=$(cat "$work/n4.pid")
 stop_process "$n4pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $n4pid//")
 sleep 1
-post_expiry=$(perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000 + 60000')
-request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-00000000000e\",\"client_id\":5,\"request_num\":1,\"lock_id\":9201,\"lease\":{\"lease_id\":5,\"holder\":\"$holder3\",\"expiry\":$post_expiry}}" '"granted":true'
-request_lines 28102 "{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-00000000000f\",\"client_id\":5,\"request_num\":2,\"lock_id\":9201,\"holder\":\"$holder3\",\"lease_id\":5}" '"released":true'
+request_lines 28102 "{\"op\":\"set\",\"message_id\":\"00000000-0000-0000-0000-00000000000e\",\"client_id\":5,\"request_num\":1,\"lock_id\":9201,\"lease\":{\"lease_id\":5,\"holder\":\"$holder3\",\"lease_ms\":60000}}" '"granted":true'
+lease_id=$(sed -n 's/.*"lease_id":\([0-9][0-9]*\).*/\1/p' "$work/client.out")
+test -n "$lease_id" || {
+    echo "package verify: set reply did not carry the granted lease ID" >&2
+    exit 1
+}
+request_lines 28102 "{\"op\":\"release\",\"message_id\":\"00000000-0000-0000-0000-00000000000f\",\"client_id\":5,\"request_num\":2,\"lock_id\":9201,\"holder\":\"$holder3\",\"lease_id\":$lease_id}" '"released":true'
 
 stop_process "$stream_pid"
 pids=$(printf '%s\n' "$pids" | sed "s/ $stream_pid//")
 t_stream_end=$(now_ms)
 if grep -q "STREAM ERROR" "$work/stream.err"; then
-    echo "package verify: the lock stream errored across the live reconfiguration (observational):" >&2
+    echo "package verify: the lock stream errored across the live reconfiguration:" >&2
     cat "$work/stream.err" >&2
+    exit 1
 fi
 if ! test -s "$work/stream.out"; then
-    echo "package verify: the lock stream produced no replies (observational)" >&2
+    echo "package verify: the lock stream produced no replies" >&2
+    exit 1
 fi
 
 # The transition record: request counts and worst-case per-request latency

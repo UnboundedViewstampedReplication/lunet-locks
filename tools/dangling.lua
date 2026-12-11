@@ -6,8 +6,10 @@
 -- operator's own long-running jobs (when in doubt, list and report
 -- instead of killing).
 
-dofile((arg[0]:match("^(.*)/[^/]*$") or ".") .. "/bootstrap.lua")
+local tool_dir = arg[0]:match("^(.*)[/\\\\][^/\\\\]*$") or "."
+local root = dofile(tool_dir .. "/bootstrap.lua")
 
 local dangling = require("tools.lib.dangling")
+dangling.configure(root)
 
 os.exit(dangling.main(arg))
