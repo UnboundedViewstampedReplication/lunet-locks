@@ -1,6 +1,6 @@
 [submodule "ext/tbio-core"]
 	path = ext/tbio-core
-	url = git@github.com:lua-lunet/tbio-core.git
+	url = git@github.com:UnboundedViewstampedReplication/tbio-core.git
 [submodule "ext/paxe-core"]
 	path = ext/paxe-core
 	url = https://github.com/lua-lunet/paxe-core.git
