@@ -490,6 +490,51 @@ function M.main(root: string, _argv: {string}): integer
         -- deliberate stop, which the final stop-contract stage exercises)
         -- leaves the running sentinel behind, no drain, no marker write —
         -- the dirty classification the reincarnation way exists for.
+        --
+        -- THE PRECONDITION, MADE DETERMINISTIC: the refusal the stage
+        -- asserts is only lawful when the killed life actually
+        -- overwrote the clean-stop artefact — a state artefact the
+        -- record still vouches for is lawfully loaded, and a fast
+        -- runner can race the kill past the ~1s state tick entirely
+        -- (the killed life may never execute another service entry, so
+        -- nothing is ever noted and no generation is ever submitted).
+        -- Drive one committed renewal through the cluster — every
+        -- replica executes it, so n3 notes the lock — then WAIT until
+        -- n3's artefact is strictly newer than the marker record, the
+        -- same comparison the boot gate makes, and only then SIGKILL.
+        if not request_lines(
+            work,
+            28102,
+            {
+                '{"op":"set","message_id":"00000000-0000-0000-0000-0000000000a6","client_id":9,"request_num":1,"lock_id":9301,"name":"/smoke/wal-persist","labels":["persist","wal"],"lease":{"lease_id":6,"holder":"'
+                    .. holder3
+                    .. '","lease_ms":'
+                    .. persist_lease_ms
+                    .. "}}",
+            },
+            {'"granted":true'},
+            30
+        ) then
+            fail("the crash stage's precondition renewal did not commit")
+        end
+        local n3_wal = fs.join(work, "n3.nonce.wal")
+        local n3_record = fs.join(work, "n3.nonce.superblock")
+        local overtook = false
+        for _ = 1, 120 do
+            local wal_s, wal_ns = fs.mtime(n3_wal)
+            local rec_s, rec_ns = fs.mtime(n3_record)
+            if wal_s > rec_s or (wal_s == rec_s and wal_ns > rec_ns) then
+                overtook = true
+                break
+            end
+            clock.sleep(0.5)
+        end
+        if not overtook then
+            fail(
+                "n3's state artefact never overtook the marker record "
+                    .. "(the dirty-boot refusal's precondition never landed)"
+            )
+        end
         local n3 = procs.n3
         proc.kill(n3)
         proc.wait(n3)
