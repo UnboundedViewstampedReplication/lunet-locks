@@ -37,7 +37,8 @@ The layer's guarantees:
 
 The layer is the home of the protocol-state expectations: view-change
 flow, NOMINATE leader assignment, the fence, reincarnation seating, the
-drop discipline (every refusal named), the marker emission gate, the
+drop discipline (every refusal named), the boot classification and the
+clean-stop marker rounds, the
 flavoured-timeout transitions — each as a force-fed exchange.
 
 ## The pure-Rust networked harness
@@ -65,7 +66,8 @@ The harness's disciplines:
      restarted; the same rules between each action;
   3. the expansion ladder 3→5 and the contraction ladder 5→3;
   4. the crash + reincarnation ladders: the crashed node returns
-     under its bumped identity, announces, and is walked back to
+     under a freshly minted identity — announced by its system
+     identifier — and is walked back to
      voting weight by the leader's forced sequence.
 - **The stale-binary rule**: the harness rebuilds the binary it boots
   or refuses a binary older than the source tree. A lane never
@@ -250,8 +252,8 @@ host-drive census, and the relay proofs.
 
 | File | Responsibility |
 |---|---|
-| `ext/advisory_lock/src/ffi.rs` | the adapter: the `Node`, the boot gate, the emission gate, the drain-point stops |
-| `ext/advisory_lock/src/marker_store.rs` | the marker pair mechanics, `GateStore`, the projection |
+| `ext/advisory_lock/src/ffi.rs` | the adapter: the `Node`, the boot gate, the clean-stop marker rounds, the drain-point stops |
+| `ext/advisory_lock/src/marker_store.rs` | the marker store's host mechanics: `GateStore`, the quorum-of-copies backend, the Windows single-file record |
 | `ext/advisory_lock/src/state.rs` | the state seam: the file framing, and the lazy load's clean-verdict guard |
 | `ext/advisory_lock/src/aof.rs` | the AOF: append, drain, roll, the erasure-block trap, torn-tail truncation |
 | `examples/lease-sequencer/src/main.rs` | the host loop: the drives, the signals, the stop contract |

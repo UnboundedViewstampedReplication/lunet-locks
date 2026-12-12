@@ -5,6 +5,8 @@ end
 
 local record Member
     id: integer
+    system: integer
+    identity: string
     name: string
     endpoint: Endpoint
 end
@@ -16,7 +18,7 @@ end
 -- identity is its founding membership, and a live transition must never
 -- quarantine the peers it reconfigures (the guard's dirty-quarantine rule
 -- still catches a differently-founded deployment byte for byte).
-local MEMBERSHIP_DOMAIN = "lunet-advisory-lock/membership/v3\0"
+local MEMBERSHIP_DOMAIN = "lunet-advisory-lock/membership/v4\0"
 local FINGERPRINT_HEX_BYTES = 16
 
 local cluster_config = require("cluster_config")
@@ -199,11 +201,11 @@ local function endpoint(value: string): Endpoint
     return {host = host, port = port as integer}
 end
 
--- Membership derives from the deployment descriptor: every entry's id is the
--- replica's live NodeId, and the genesis lines' order (validated separately
--- by `genesis_fingerprint`) is the explicit genesis succession sequence.
--- Names must be unique, ids are already unique and u32-bounded by the
--- descriptor parser, and the local node must appear exactly once.
+-- Membership derives from the deployment descriptor: every entry's id is
+-- its stable transport row, and the genesis lines' order (validated
+-- separately by `genesis_fingerprint`) is the explicit genesis succession
+-- sequence. System and identity are explicit and never packed into the
+-- transport id. Names and ids are unique and the local node appears once.
 local function members(
     local_name: string, nodes: {cluster_config.ClusterNode}
 ): {Member}
@@ -213,6 +215,10 @@ local function members(
     local local_count = 0
     for _, node in ipairs(nodes) do
         assert(not seen_names[node.name], "config: member names must be unique")
+        assert(
+            cluster_config.identity_valid(node.identity),
+            "config: member identity must be a non-zero u128 decimal string"
+        )
         seen_names[node.name] = true
         if node.name == local_name then
             local_count = local_count + 1
@@ -221,6 +227,8 @@ local function members(
             parsed,
             {
                 id = node.id,
+                system = node.system,
+                identity = node.identity,
                 name = node.name,
                 endpoint = {host = node.host, port = node.port},
             }
@@ -230,25 +238,19 @@ local function members(
     return parsed
 end
 
+local function append_field(encoded: string, value: string): string
+    return encoded .. tostring(#value) .. ":" .. value
+end
+
 local function membership_bytes(ordered: {Member}): string
     local encoded = MEMBERSHIP_DOMAIN .. tostring(#ordered) .. ":"
     for _, current in ipairs(ordered) do
-        local id = tostring(current.id)
-        local host = current.endpoint.host
-        local port = tostring(current.endpoint.port)
-        encoded = encoded
-            .. tostring(#id)
-            .. ":"
-            .. id
-            .. tostring(#current.name)
-            .. ":"
-            .. current.name
-            .. tostring(#host)
-            .. ":"
-            .. host
-            .. tostring(#port)
-            .. ":"
-            .. port
+        encoded = append_field(encoded, tostring(current.id))
+        encoded = append_field(encoded, tostring(current.system))
+        encoded = append_field(encoded, current.identity)
+        encoded = append_field(encoded, current.name)
+        encoded = append_field(encoded, current.endpoint.host)
+        encoded = append_field(encoded, tostring(current.endpoint.port))
     end
     return encoded
 end
@@ -258,9 +260,8 @@ local function membership_fingerprint(ordered: {Member}): string
 end
 
 -- The deployment fingerprint: SHA-256 over the GENESIS membership in
--- descriptor line order. Stable across live superset growth (a joining
--- member's line changes no byte); a changed genesis line — id, name or
--- endpoint — changes it.
+-- descriptor line order. Stable across live superset growth; a changed
+-- genesis line — transport, system, identity, name or endpoint — changes it.
 local function genesis_fingerprint(nodes: {cluster_config.ClusterNode}): string
     local genesis = cluster_config.genesis_members(nodes)
     local seen_ids: {integer: boolean} = {}
@@ -277,6 +278,8 @@ local function genesis_fingerprint(nodes: {cluster_config.ClusterNode}): string
             ordered,
             {
                 id = node.id,
+                system = node.system,
+                identity = node.identity,
                 name = node.name,
                 endpoint = {host = node.host, port = node.port},
             }
@@ -292,4 +295,5 @@ return {
     membership_fingerprint = membership_fingerprint,
     genesis_fingerprint = genesis_fingerprint,
     FINGERPRINT_HEX_BYTES = FINGERPRINT_HEX_BYTES,
+    MEMBERSHIP_DOMAIN = MEMBERSHIP_DOMAIN,
 }

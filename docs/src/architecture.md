@@ -38,16 +38,22 @@ native output buffers. The Teal wrapper never retains a borrowed Rust pointer;
 
 ## The deployment descriptor
 
-Membership is the JSONL deployment descriptor supplied with `--cluster`.
-Each line is one flattened JSON object `{"id":N,"name":"...","host":"...",
+A replica boots with two command-line facts: the mandatory numeric
+`--cluster N`, the deployment's environment selector — written into the
+marker when its state file is first created and checked against the
+record on every boot — and `--descriptor PATH`, the JSONL deployment
+descriptor. Each descriptor line is one flattened JSON object
+`{"id":N,"system":N,"identity":"N","name":"...","host":"...",
 "port":N,"genesis":true|false}`, so the file diffs and greps like a log.
-Each entry's `id` is that replica's provisioned identity: the packed pair
-(system half, crash counter 1) — the sysadmin-assigned system identifier
-in the high sixteen bits, the genesis life's crash counter in the low
-sixteen. Ids are admin-assigned, sparse, and never recycled — a recycled
-system half would alias a superseded identity. The durable marker (below)
-carries the life's crash counter from there; the packed u32 is the live
-`NodeId` on the native ABI and in peer routing. The descriptor lists at
+Each entry's `id` is that replica's transport/address id: an
+admin-assigned, sparse, never-recycled u32 naming the descriptor's
+addressing row, never the protocol identity. `system` is the
+sysadmin-assigned non-zero u16 system identifier, checked against the
+marker on every boot; `identity` is the genesis life's non-zero 128-bit
+protocol identity in canonical decimal-string form, shared identically by
+every replica's descriptor — a recycled transport id, system identifier,
+or identity would alias a superseded life or a superseded addressing row.
+The descriptor lists at
 least three genesis members; the genesis lines, in
 line order, are the founding membership and the genesis succession sequence
 (`primary(v) = order[v mod N]` in the core). A member that joined a live
@@ -66,18 +72,29 @@ stamps, planned against an atomic journal view, and published; the inert
 effects the core releases are drained in the same call. A `Send { to, era,
 message }` effect is encoded with the core's binary codec and queued as one
 unicast datagram per destination — the core materializes fan-out as one send
-per member, and the adapter routes each by member id. An `Apply { slot,
+per member, and the adapter routes each by its member's live identity. An `Apply { slot,
 operation_id, payload }` effect is executed against the lock service, and the
 adapter feeds the resulting `Input::Applied { slot }` acknowledgement back
 into the core until it goes quiet.
 
-Identity is the descriptor's admin-assigned ids. The native member buffer
-carries NUL-separated `<id>:<name>` entries in descriptor line order, with
+Identity and addressing are deliberately separate. The protocol identity
+is the opaque 128-bit value the core carries — the descriptor's genesis
+identity for a founding member's first life, a freshly minted random
+identity for every later one — and it never leaves Rust through the C ABI.
+The native member buffer carries NUL-separated
+`<id>:<identity>:<system>:<name>` entries in descriptor line order, with
 post-genesis entries suffixed `:j`; the genesis order is the genesis
-succession sequence, and member ids are the ABI's peer addresses (`receive`'s
-`from`, send outputs' `to`, and the leader outs all carry member ids). The
-host maps id to endpoint through the live addressing tables it grows from
-the descriptor. Operation identity is the client request's 16-byte
+succession sequence, and the transport id is the ABI's peer address
+(`receive`'s `from`, send outputs' `to`, and the leader outs all carry
+transport ids; `lunet_lock_node_own_id` reports the node's own transport
+id). The adapter maps each transport id to the live identity behind it —
+the descriptor's identity until a committed membership says otherwise,
+the replacement identity after a reincarnation or a join — and routes in
+both directions. The host maps transport id to endpoint through the live
+addressing tables it grows from the descriptor; a live join's system and
+identity are bound to the joining member's transport row before the core
+commits it, so the peers can address the new member from its first
+datagram. Operation identity is the client request's 16-byte
 `message_id`: the first 8 bytes become the operation id's most-significant
 word and the last 8 its least-significant word, both big-endian. The operation
 payload is the client JSON bytes unchanged.
@@ -132,11 +149,16 @@ for the verb wire shapes, the four acknowledgment shapes, and the operator's
 join/increment/decrement/leave sequences.
 
 Endpoint addressing moves with two of the verbs. A `join` adds the joining
-member's addressing row on every replica: the leader adds it before driving
-the reconfiguration and broadcasts an application-level `ADMIN` packet at
-proposal time (additive and idempotent at the peers, safe before the commit
-because the core sends nothing to a pre-commit non-member). A `leave`
-broadcasts after the commit, and the peers remove the departed id's rows —
+member's addressing row on every replica: the leader binds the joiner's
+transport row to its system identifier and 128-bit identity before driving
+the reconfiguration, and broadcasts an application-level `ADMIN` packet at
+proposal time carrying the transport id, the system identifier, the
+identity's sixteen bytes, the name, and the endpoint (additive and
+idempotent at the peers, safe before the commit because the core sends
+nothing to a pre-commit non-member; every peer binds the same row the same
+way). A `leave`
+broadcasts after the commit, and the peers remove the departed transport
+id's rows —
 never at proposal time, so a proposal that dies cannot strand a streaming
 member. `increment` and `decrement` move no endpoint and broadcast nothing:
 the peers learn weight changes from the replication stream.
@@ -202,13 +224,14 @@ port exactly match a descriptor endpoint. It then decodes this outer envelope:
 membership snapshot. The
 fingerprint is the first 16 lowercase hexadecimal characters of SHA-256 over a
 domain-separated, length-delimited encoding of the **genesis** membership in
-descriptor line order (id, name, IPv4 endpoint, and port). The deployment's
+descriptor line order (transport id, system identifier, identity, name,
+IPv4 endpoint, and port). The deployment's
 identity is its founding membership, so the same fingerprint is stable across
 live superset growth — a joining member's descriptor never quarantines the
 peers it joins — and across reincarnations. The value is logged at startup as:
 
 ```text
-advisory-lock membership fingerprint=<fingerprint> encoding=lunet-advisory-lock/membership/v3 scope=genesis
+advisory-lock membership fingerprint=<fingerprint> encoding=lunet-advisory-lock/membership/v4 scope=genesis
 ```
 
 The service wraps *every* native outbound VRR datagram and every application
@@ -233,9 +256,10 @@ fields. There are no varints and no JSON on the wire. The core owns no size
 limit; the host owns packetization, bounding every datagram to one IPv4/IPv6
 UDP payload (65,507 bytes). The adapter reports each queued send's era, view,
 and slot from the encoded message's header so the host never has to decode
-it. The one VRR body the host does decode is `Reincarnation(old, new)`: the
-pair is the restarted replica's addressing notice, described under
-Reincarnation below.
+it. The one VRR body the host does decode is
+`Reincarnation { system, old }`: the system identifier keys the
+reincarnation and `old` names the superseded identity — the restarted
+replica's addressing notice, described under Reincarnation below.
 
 ## Leadership changes and forwarding
 
@@ -245,8 +269,9 @@ Forwarding packets have distinct application tags inside the peer envelope:
 - `forward-response`: canonical message ID plus the JSON reply;
 - `not-leader`: canonical message ID plus the responder's current era and
   view, each an unsigned 32-bit big-endian value;
-- `ADMIN`: a membership change (a join's id, name, and endpoint, or a
-  leave's id), length-delimited and strictly shaped; a payload that does
+- `ADMIN`: a membership change (a join's transport id, system identifier,
+  128-bit identity, name, and endpoint, or a
+  leave's transport id), length-delimited and strictly shaped; a payload that does
   not decode is dropped, never partially applied.
 
 A `not-leader` reply does not include a leader identity: every replica maps
@@ -286,16 +311,17 @@ and the sidecar format.
 
 The adapter reports the replica's current mode — `normal`, `view_change`,
 `recovering`, or `replaying` — together with the current era, current view,
-and the member id of the current view's primary. The era and view come from
+and the transport id of the current view's primary. The era and view come from
 the core's folded configuration: the committed configuration history is the
 commit truth, so the era advances exactly when the establishing operation of
 a reconfiguration commits. `leader_for_view(era, view)` answers the primary
 of an arbitrary era-and-view pair through that same configuration history,
 or "unknown" when the era falls outside the retention window.
-`lunet_lock_node_own_id` reports the replica's live identity: the packed
-pair (descriptor system half, marker crash counter) — the provisioned
-identity at the genesis life, the marker's next life after a dirty
-restart.
+`lunet_lock_node_own_id` reports the replica's transport id: the
+descriptor's addressing row for this process, a stable u32 the C ABI uses
+on `own_id`, `status`, `next`, and `receive`. The live protocol identity —
+the descriptor's genesis identity, or the replacement a dirty boot minted —
+stays inside Rust, mapped to the transport id by the adapter.
 
 ## Lock-event journal and console feed
 
@@ -370,59 +396,72 @@ heartbeat and election loops both drive it, and the core's configured
 primary-timeout knob — five seconds of primary silence — is what fences a
 backup into the next view. The service's recovery loop drives the fenced-boot
 attempt while a replica is recovering: the drive ticks the core and, on a
-reincarnated node, re-announces its `(old, new)` pair.
+reincarnated node, re-announces its system identifier and superseded
+identity.
 
-The `--state` file is the durable marker's compatibility projection: one
-line, `<system> <crash> <flushed|unflushed>` — the identity pair's halves,
-then the state word — written atomically (write, fsync,
-rename, parent-directory sync). The authoritative marker storage rides
-the vendored store's quorum-of-copies construction: a sibling
-`<state>.superblock` file holds four fixed, sector-aligned copies of the
-marker, each Aegis-checksummed and hash-chained by sequence — every
+The durable marker is the `<state>.superblock` file beside the state path:
+four fixed, sector-aligned copies of one 112-byte record, each
+Aegis-checksummed and hash-chained by a sequence/parent pair — every
 lifecycle transition quorum-writes the copies with forced I/O (verified
 at the three-of-four write quorum) and the boot classification reads the
 highest-sequence read quorum (two of four), so a marker write that did
-not reach its quorum is invisible to it. Each copy carries its
+not reach its quorum is invisible to it. The record carries the host
+coordinates — the cluster number and the system identifier — the opaque
+128-bit identity, the lifecycle state, and its readable state string:
+there is no single-file projection, no crash counter, and no field of the
+identity that decodes into host coordinates. Each copy carries its
 lifecycle state twice: the numeric code the store reads, and a
 fixed-width, space-padded name (`"flushed         "`) stamped into the
-header's spare bytes from the same constant table that names the codes —
+record from the same constant table that names the codes —
 so a raw hexdump of a written block reads the state directly, and a
 write can never stamp disagreeing halves. The boot read validates every
-copy's checksum before any classification logic, and enforces the two
-halves' agreement: a bad checksum on any copy, or a checksum-valid copy
+copy's checksum before any classification logic, checks the host
+coordinates against the configured cluster number and system identifier,
+and enforces the two halves' agreement: a bad checksum on any copy, a
+marker written for a different cluster or system, or a checksum-valid copy
 whose padded name disagrees with its numeric state, is a loud log and a
 panic — the boot refuses, and the store never
-clears, repairs, or falls back from a bad block (deleting the marker
-file is the only recovery: the host re-seeds from the compatibility
-projection). A tear is the spread of writes being inconsistent across
+clears, repairs, or falls back from a bad block (the operator's reset
+tool, writing a fresh record, is the only recovery). A tear is the spread
+of writes being inconsistent across
 the four copies — checksum-valid copies at differing states — and it
 resolves by the stated thresholds, with the non-unanimity fully logged
 at the moment of resolution (which copies, their states, their
-sequences); a unanimous read logs nothing special. The single text file
-is written alongside at every transition as the compatibility
-projection: it is what legacy rig states boot from (their state seeds
-the copies on the first routed write). The
+sequences); a unanimous read logs nothing special. Windows keeps its
+documented single-file exception to this store: one durable 43-byte
+record — magic/version, cluster number, system identifier, the opaque
+identity's sixteen bytes, the state code, and a CRC-32 checksum —
+replacing the four-copy construction, never projecting beside it. The
 adopted membership facts keep a lazy, never-fsynced copy beside them —
 the membership sidecar described under
 [membership snapshots](membership-snapshots.md).
 
-The marker classifies the boot: `flushed` is a clean start under the same
-identity; `unflushed` is the running sentinel every operating process
-leaves behind, so a restart of a process that has been running classifies
-**dirty**.
+The marker classifies the boot: a working quorum that reads `flushed` is
+a clean start; `unflushed` — the state a fresh store formats, the
+running state of a process that has not reached its stop path —
+classifies **dirty**, as does any halt that stopped mid-ceremony.
+Startup writes nothing: there is no boot-time marker round, no emission
+gate, and no running latch — a crash leaves the previous record
+untouched for the next boot's read to judge.
+
+The clean stop is the one durable write on the shutdown path. The wire
+closes first; the identity's `stopped` round commits; the view record —
+`<state>.view`, one atomically written line of era and view — lands
+beside the marker; the committed-transition sink drains to quiescence and
+the lock table flushes alongside it; and the drain-proven `flushed` round
+commits last, carrying the same identity. The next clean boot resumes
+under the saved identity, era, and view.
 
 A dirty restart reincarnates the replica — the core's Crash-Stop-Self-Evict
 protocol. There is no same-identity recovery after volatile-state loss: the
-marker's crash counter bumps to the next life, the marker is rewritten
-under the new identity at the emission gate — one durable marker round
-(the next life at the running sentinel) that completes at the boot gate,
-before the replica releases its first announcement, seated or not — and
-the bumped replica reopens over the deployment's genesis. Its fresh
-identity is derived deterministically, without operator intervention:
-the packed pair (descriptor system half, next crash counter) — the same
-system identifier, a strictly advancing life. A life that would not fit
-the packing's sixteen-bit counter half refuses the boot rather than wrap
-a superseded identity back into circulation.
+boot mints a fresh 128-bit identity — a random UUID v4, opaque, never
+derived from the system identifier or any counter — and writes nothing
+before announcing. The reincarnation announcement carries the system
+identifier and the superseded identity, so the leader resolves the old
+identity it must evict; the reopened replica joins at weight zero and is
+walked back to voting weight by the leader's forced sequence. A wrong
+cluster number or a wrong system identifier refuses the boot before any
+announcement.
 
 Durability is a stated property of the design. Under `Stability::Volatile`
 the core keeps protocol state in quorum memory, not local storage: a voting

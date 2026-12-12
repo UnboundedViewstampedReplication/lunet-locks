@@ -32,7 +32,7 @@ pub const FLIGHT_RETENTION_BYTES: u64 = 200 * 1024 * 1024;
 /// The rotation threshold: half the cap.
 pub const FLIGHT_ROTATION_BYTES: u64 = FLIGHT_RETENTION_BYTES / 2;
 
-fn active_name(node_id: u32) -> String {
+fn active_name(node_id: u128) -> String {
     format!("flight-{node_id}.jsonl")
 }
 
@@ -52,7 +52,7 @@ pub struct FlightHistoryFile {
 
 /// The history file's name for a rotation; same-millisecond collisions
 /// pick a sequence suffix so the create-NEW rule holds.
-pub fn flight_history_name(node_id: u32, epoch: u64, seq: u64) -> String {
+pub fn flight_history_name(node_id: u128, epoch: u64, seq: u64) -> String {
     match seq {
         0 => format!("flight-{node_id}-{epoch}.jsonl"),
         suffix => format!("flight-{node_id}-{epoch}-{suffix}.jsonl"),
@@ -61,7 +61,7 @@ pub fn flight_history_name(node_id: u32, epoch: u64, seq: u64) -> String {
 
 /// Parses a history file name into its (epoch, sequence) sort key;
 /// `None` for anything that is not this node's rotated tape.
-pub fn parse_flight_history_name(name: &str, node_id: u32) -> Option<(u64, u64)> {
+pub fn parse_flight_history_name(name: &str, node_id: u128) -> Option<(u64, u64)> {
     let stem = name.strip_suffix(".jsonl")?;
     let rest = stem.strip_prefix(&format!("flight-{node_id}-"))?;
     let (epoch_text, seq) = match rest.split_once('-') {
@@ -74,7 +74,7 @@ pub fn parse_flight_history_name(name: &str, node_id: u32) -> Option<(u64, u64)>
 
 /// The (epoch, sequence)-sorted listing of one node's rotated history
 /// files in `dir`, oldest first, over the default disk.
-pub fn list_flight_history(dir: &Path, node_id: u32) -> std::io::Result<Vec<FlightHistoryFile>> {
+pub fn list_flight_history(dir: &Path, node_id: u128) -> std::io::Result<Vec<FlightHistoryFile>> {
     list_flight_history_on(&*std_disk(), dir, node_id)
 }
 
@@ -82,7 +82,7 @@ pub fn list_flight_history(dir: &Path, node_id: u32) -> std::io::Result<Vec<Flig
 pub fn list_flight_history_on(
     disk: &dyn Disk,
     dir: &Path,
-    node_id: u32,
+    node_id: u128,
 ) -> std::io::Result<Vec<FlightHistoryFile>> {
     let mut result = Vec::new();
     for entry in disk.read_dir(dir)? {
@@ -140,7 +140,7 @@ pub fn flight_sweep_plan(
 pub struct FlightRecorder {
     writer: Option<BufWriter<DiskFile>>,
     dir: PathBuf,
-    node_id: u32,
+    node_id: u128,
     path: PathBuf,
     /// The seam every filesystem operation in this recorder crosses.
     disk: Arc<dyn Disk>,
@@ -152,13 +152,13 @@ pub struct FlightRecorder {
 impl FlightRecorder {
     /// Opens the node's recorder from the env var; `None` when unset or
     /// when the open fails (said loudly, the node keeps serving).
-    pub fn open_from_env(node_id: u32) -> Option<Self> {
+    pub fn open_from_env(node_id: u128) -> Option<Self> {
         let disk = std_disk();
         Self::open_from_env_on(&disk, node_id)
     }
 
     /// [`FlightRecorder::open_from_env`] against a named disk.
-    pub fn open_from_env_on(disk: &Arc<dyn Disk>, node_id: u32) -> Option<Self> {
+    pub fn open_from_env_on(disk: &Arc<dyn Disk>, node_id: u128) -> Option<Self> {
         let dir = std::env::var_os(FLIGHT_DIR_ENV)?;
         match Self::open_on(disk, Path::new(&dir), node_id) {
             Ok(recorder) => Some(recorder),
@@ -174,18 +174,18 @@ impl FlightRecorder {
 
     /// Opens (or appends to) the node's flight tape under the operator's
     /// cap; an append on restart adds a fresh header line.
-    pub fn open(dir: &Path, node_id: u32) -> std::io::Result<Self> {
+    pub fn open(dir: &Path, node_id: u128) -> std::io::Result<Self> {
         Self::open_capped(dir, node_id, FLIGHT_RETENTION_BYTES)
     }
 
     /// [`FlightRecorder::open`] against a named disk.
-    pub fn open_on(disk: &Arc<dyn Disk>, dir: &Path, node_id: u32) -> std::io::Result<Self> {
+    pub fn open_on(disk: &Arc<dyn Disk>, dir: &Path, node_id: u128) -> std::io::Result<Self> {
         Self::open_capped_on(disk, dir, node_id, FLIGHT_RETENTION_BYTES)
     }
 
     /// [`FlightRecorder::open`] with an explicit cap (the tests' small
     /// tapes).
-    pub fn open_capped(dir: &Path, node_id: u32, retention: u64) -> std::io::Result<Self> {
+    pub fn open_capped(dir: &Path, node_id: u128, retention: u64) -> std::io::Result<Self> {
         Self::open_capped_on(&std_disk(), dir, node_id, retention)
     }
 
@@ -193,7 +193,7 @@ impl FlightRecorder {
     pub fn open_capped_on(
         disk: &Arc<dyn Disk>,
         dir: &Path,
-        node_id: u32,
+        node_id: u128,
         retention: u64,
     ) -> std::io::Result<Self> {
         disk.create_dir_all(dir)?;
@@ -201,10 +201,10 @@ impl FlightRecorder {
         // Rotate-on-open: a tape already over the rotation threshold
         // becomes an epoch-named history file. Best effort — a failed
         // rename just keeps appending.
-        if disk.file_len(&path).is_ok_and(|len| {
+        let _ = disk.file_len(&path).is_ok_and(|len| {
             len >= rotation_bytes(retention)
                 && rename_to_history(&**disk, dir, node_id, &path).is_some()
-        }) {}
+        });
         let file = disk.open_or_create_append(&path)?;
         let mut recorder = Self {
             writer: Some(BufWriter::new(file)),
@@ -233,7 +233,7 @@ impl FlightRecorder {
 
     /// The first record: the commit hash, the dirty flag, the node id,
     /// the format version.
-    pub fn header(node_id: u32) -> Value {
+    pub fn header(node_id: u128) -> Value {
         json!({
             "kind": "flight-header",
             "format": FLIGHT_FORMAT,
@@ -320,7 +320,7 @@ impl FlightRecorder {
 /// Renames the active tape to the next epoch-named history name; the
 /// (epoch, sequence) sort keys stay monotonic in creation order. `None`
 /// on failure: the caller keeps the recorder poisoned.
-fn rename_to_history(disk: &dyn Disk, dir: &Path, node_id: u32, active: &Path) -> Option<PathBuf> {
+fn rename_to_history(disk: &dyn Disk, dir: &Path, node_id: u128, active: &Path) -> Option<PathBuf> {
     let epoch = unix_millis();
     let existing = list_flight_history_on(disk, dir, node_id).ok()?;
     let suffix = existing
@@ -354,7 +354,7 @@ pub fn hex(bytes: &[u8]) -> String {
 pub struct FlightHeader {
     pub commit: String,
     pub dirty: bool,
-    pub node: u32,
+    pub node: u128,
     pub format: u64,
 }
 
@@ -419,7 +419,10 @@ pub fn read_header_on(disk: &dyn Disk, path: &Path) -> Result<FlightHeader, Flig
             .ok_or(FlightReadError::MissingHeader)?
             .to_string(),
         dirty: value["dirty"].as_bool().unwrap_or(false),
-        node: value["node"].as_u64().unwrap_or(0) as u32,
+        node: value["node"]
+            .as_number()
+            .and_then(serde_json::Number::as_u128)
+            .unwrap_or(0),
         format,
     })
 }

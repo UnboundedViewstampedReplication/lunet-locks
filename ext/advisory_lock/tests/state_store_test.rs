@@ -309,6 +309,7 @@ fn the_stop_flushes_eagerly_inside_the_halt_schedule() {
     let mut node = Node::open(
         &members(),
         "a",
+        0,
         marker.to_str().expect("the scratch path is UTF-8"),
         None,
         0,
@@ -356,6 +357,7 @@ fn a_crashed_boot_is_the_verdict_the_load_guard_refuses() {
         Node::open(
             &members(),
             "a",
+            0,
             marker.to_str().expect("the scratch path is UTF-8"),
             None,
             0,
@@ -363,14 +365,26 @@ fn a_crashed_boot_is_the_verdict_the_load_guard_refuses() {
         )
     };
 
-    // First life: a fresh marker, the genesis provision.
-    let node = boot().expect("the first life boots");
-    // The life dies without a stop: the node is dropped, not stopped.
+    // First life: a clean stop seeds the durable record; the replacement
+    // then sees that record marked unflushed, as an interrupted later
+    // run would.
+    let mut node = boot().expect("the first life boots");
+    assert_eq!(node.stop(), 0, "the first life stops clean");
+    let identity = u128::from_le_bytes(node.own_id_bytes());
     drop(node);
+    let mut superblock = marker.as_os_str().to_os_string();
+    superblock.push(".superblock");
+    tbio::marker::write(
+        Path::new(&superblock),
+        tbio::marker::MarkerConfig::new(0, 1),
+        tbio::marker::NodeIdentity::new(identity.to_le_bytes()),
+        tbio::marker::MarkerState::Unflushed,
+    )
+    .expect("the interrupted run's unflushed record writes");
     let _ = census_paths();
 
-    // Second life: no stopped quorum was ever written, so the boot gate
-    // classifies CRASHED.
+    // Second life: the durable record is unflushed, so the boot gate
+    // classifies CRASHED and mints a fresh identity.
     let _reopened = boot().expect("the crashed life reopens as its replacement");
     let tape = census_paths();
     assert!(
@@ -412,6 +426,7 @@ fn a_stop_that_cannot_flush_is_a_failed_stop() {
     let mut node = Node::open_with_seams(
         &members(),
         "a",
+        0,
         marker.to_str().expect("the scratch path is UTF-8"),
         None,
         0,
@@ -468,6 +483,7 @@ fn a_stop_that_cannot_flush_is_a_failed_stop() {
     let _reopened = Node::open(
         &members(),
         "a",
+        0,
         marker.to_str().expect("the scratch path is UTF-8"),
         None,
         0,
@@ -504,8 +520,10 @@ fn members() -> String {
         .iter()
         .map(|system| {
             format!(
-                "{}:{}\0",
-                (*system << 16) | 1,
+                "{}:{}:{}:{}\0",
+                *system,
+                0x0011_2233_4455_6677_8899_aabb_ccdd_ee00u128 + u128::from(*system),
+                system,
                 (b'a' + (*system - 1) as u8) as char
             )
         })

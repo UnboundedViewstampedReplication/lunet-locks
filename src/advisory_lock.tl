@@ -19,6 +19,8 @@ ffi.cdef(
     int32_t lunet_lock_node_new(
         size_t members_len, const uint8_t* members,
         size_t own_len, const uint8_t* own,
+        uint32_t cluster_w0, uint32_t cluster_w1,
+        uint32_t cluster_w2, uint32_t cluster_w3,
         size_t state_len, const uint8_t* state,
         size_t journal_dir_len, const uint8_t* journal_dir,
         uint32_t roll_bytes,
@@ -26,25 +28,32 @@ ffi.cdef(
     int32_t lunet_lock_node_new_aof(
         size_t members_len, const uint8_t* members,
         size_t own_len, const uint8_t* own,
+        uint32_t cluster_w0, uint32_t cluster_w1,
+        uint32_t cluster_w2, uint32_t cluster_w3,
         size_t state_len, const uint8_t* state,
         size_t aof_dir_len, const uint8_t* aof_dir,
         uint64_t flush_ms,
         void** out);
     void lunet_lock_node_free(void* node);
     int32_t lunet_lock_node_request(void* node, size_t json_len, const uint8_t* json);
+    int32_t lunet_lock_node_bind_member(
+        void* node, uint32_t transport, uint16_t system, const uint8_t* identity);
+    int32_t lunet_lock_node_unbind_member(void* node, uint32_t transport);
     int32_t lunet_lock_node_reconfigure(
-        void* node, uint32_t op, uint32_t member, uint32_t position);
+        void* node, uint32_t op, uint32_t transport, uint16_t system,
+        const uint8_t* identity, uint32_t position);
     int32_t lunet_lock_node_receive(
-        void* node, uint32_t from, size_t len, const uint8_t* data);
+        void* node, uint32_t transport, size_t len, const uint8_t* data);
     int32_t lunet_lock_node_idle(void* node);
     int32_t lunet_lock_node_leader_timeout(void* node);
     int32_t lunet_lock_node_recover(void* node);
     int32_t lunet_lock_node_own_id(void* node, uint32_t* id);
     int32_t lunet_lock_node_status(
-        void* node, uint32_t* status, uint32_t* leader,
-        uint32_t* era, uint32_t* view);
+        void* node, uint32_t* out_status, uint32_t* out_leader,
+        uint32_t* out_leader_known, uint32_t* out_era, uint32_t* out_view);
     int32_t lunet_lock_node_leader_for_view(
-        void* node, uint32_t era, uint32_t view, uint32_t* leader);
+        void* node, uint32_t era, uint32_t view, uint32_t* out_leader,
+        uint32_t* out_known);
     int32_t lunet_lock_node_next(
         void* node,
         uint32_t* kind, uint32_t* to,
@@ -73,6 +82,37 @@ local RECONFIGURE_INCREMENT = 2
 local RECONFIGURE_LEAVE = 3
 local RECONFIGURE_DECREMENT = 4
 local POSITION_APPEND = 4294967295
+local MAX_U128_TEXT = "340282366920938463463374607431768211455"
+local IDENTITY_BYTES = 16
+
+local record Cluster
+    words: {integer}
+end
+
+local function cluster_words(text: string): Cluster
+    assert(
+        text:match("^[0-9]+$") ~= nil,
+        "advisory_lock: cluster must be a non-negative decimal integer"
+    )
+    local digits = text:gsub("^0+", "")
+    if digits == "" then
+        digits = "0"
+    end
+    assert(
+        #digits < #MAX_U128_TEXT
+            or (#digits == #MAX_U128_TEXT and digits <= MAX_U128_TEXT),
+        "advisory_lock: cluster exceeds u128"
+    )
+    local words: {integer} = {0, 0, 0, 0}
+    local index = 4
+    for finish = #digits, 1, -1 do
+        local start = math.max(1, finish - 8)
+        words[index] = tonumber(digits:sub(start, finish), 10) as integer
+        index = index - 1
+        finish = start
+    end
+    return {words = words}
+end
 
 local errors: {integer: string} = {
     [-1] = "invalid argument",
@@ -89,23 +129,55 @@ local errors: {integer: string} = {
 
 local record Native
     lunet_lock_node_new: function(
-        integer, any, integer, any, integer, any, integer, any, integer, {any}
+        integer,
+        any,
+        integer,
+        any,
+        integer,
+        integer,
+        integer,
+        integer,
+        integer,
+        any,
+        integer,
+        any,
+        integer,
+        {any}
     ): number
     lunet_lock_node_new_aof: function(
-        integer, any, integer, any, integer, any, integer, any, integer, {any}
+        integer,
+        any,
+        integer,
+        any,
+        integer,
+        integer,
+        integer,
+        integer,
+        integer,
+        any,
+        integer,
+        any,
+        integer,
+        {any}
     ): number
     lunet_lock_node_free: function(any)
     lunet_lock_node_request: function(any, integer, any): number
-    lunet_lock_node_reconfigure: function(any, integer, integer, integer): number
+    lunet_lock_node_bind_member: function(any, integer, integer, any): number
+    lunet_lock_node_unbind_member: function(any, integer): number
+    lunet_lock_node_reconfigure: function(
+        any, integer, integer, integer, any, integer
+    ): number
     lunet_lock_node_receive: function(any, integer, integer, any): number
     lunet_lock_node_idle: function(any): number
     lunet_lock_node_leader_timeout: function(any): number
     lunet_lock_node_recover: function(any): number
     lunet_lock_node_own_id: function(any, {number}): number
     lunet_lock_node_status: function(
-        any, {number}, {number}, {number}, {number}
+        any, {number}, {number}, {number}, {number}, {number}
     ): number
-    lunet_lock_node_leader_for_view: function(any, integer, integer, {number}): number
+    lunet_lock_node_leader_for_view: function(
+        any, integer, integer, {number}, {number}
+    ): number
     lunet_lock_node_next: function(
         any,
         {number},
@@ -144,6 +216,8 @@ end
 local native = load_native()
 
 local record advisory_lock
+    MAX_U128_TEXT: string
+
     record Node
         _handle: any
         _kind: {number}
@@ -157,10 +231,13 @@ local record advisory_lock
         _buffer: any
         _status: {number}
         _leader: {number}
+        _leader_known: {number}
         _state_status: {any}
 
         request: function(Node, string): boolean, string
-        reconfigure: function(Node, string, integer): boolean, string
+        bind_member: function(Node, integer, integer, string): boolean
+        unbind_member: function(Node, integer): boolean
+        reconfigure: function(Node, string, integer, integer, string): boolean, string
         receive: function(Node, integer, string): boolean
         idle: function(Node): boolean
         leader_timeout: function(Node): boolean
@@ -188,6 +265,7 @@ local record advisory_lock
     record Status
         state: string
         leader: integer
+        leader_known: boolean
         era: integer
         view: integer
     end
@@ -205,9 +283,11 @@ local record advisory_lock
         last_completed_unix_ns: integer
     end
 
-    new: function({cluster_config.ClusterNode}, string, string, string, integer): Node
+    new: function(
+        {cluster_config.ClusterNode}, string, string, string, string, integer
+    ): Node
     new_aof: function(
-        {cluster_config.ClusterNode}, string, string, string, integer
+        {cluster_config.ClusterNode}, string, string, string, string, integer
     ): Node
     version_properties: function(): {string: string}
 end
@@ -257,13 +337,55 @@ function Node:request(json: string): boolean, string
     return check(rc)
 end
 
--- Proposes a membership reconfiguration on this node. Leader-only: the
--- adapter drives `Input::Reconfigure` through the ordinary pipeline, the
--- era advances exactly at the establishing operation's commit, and every
--- refusal except NotPrimary reports as a raised error (NotPrimary returns
--- the non-raising "not_leader" so the caller re-forwards to the named
--- primary, exactly as for lock requests).
-function Node:reconfigure(action: string, id: integer): boolean, string
+-- Bind a live member's addressing coordinate before any protocol drive.
+-- This host-only operation records the opaque identity and emits nothing;
+-- every peer does it from the decoded admin JOIN broadcast.
+function Node:bind_member(id: integer, system: integer, identity: string): boolean
+    assert(
+        id >= 1 and id <= 4294967295 and id == math.floor(id),
+        "advisory_lock: bind id must be a non-zero u32 transport id"
+    )
+    assert(
+        system >= 1 and system <= 65535 and system == math.floor(system),
+        "advisory_lock: bind system must be 1..65535"
+    )
+    local bytes = cluster_config.identity_bytes(identity)
+    return check(
+        (
+            tonumber(
+                native.lunet_lock_node_bind_member(self._handle, id, system, bytes)
+            ) or -127
+        ) as integer
+    )
+end
+
+-- Remove a committed departure's transport binding. No protocol frame is
+-- emitted; the core has already stopped addressing the identity.
+function Node:unbind_member(id: integer): boolean
+    assert(
+        id >= 1 and id <= 4294967295 and id == math.floor(id),
+        "advisory_lock: unbind id must be a non-zero u32 transport id"
+    )
+    return check(
+        (tonumber(native.lunet_lock_node_unbind_member(self._handle, id)) or -127)
+            as integer
+    )
+end
+
+-- Proposes a membership reconfiguration on this node. `id` is the
+-- descriptor's stable addressing id, `system` the non-zero u16 system
+-- identifier, and `identity` the member's non-zero 128-bit decimal string.
+-- All three are mandatory on a join; the native adapter retains them for
+-- subsequent weight and departure operations. The system is also passed
+-- on every operation because the C ABI takes it for every opcode.
+-- The adapter drives `Input::Reconfigure` through the ordinary pipeline,
+-- the era advances exactly at the establishing operation's commit, and
+-- every refusal except NotPrimary reports as a raised error (NotPrimary
+-- returns the non-raising "not_leader" so the caller re-forwards to the
+-- named primary, exactly as for lock requests).
+function Node:reconfigure(
+    action: string, id: integer, system: integer, identity: string
+): boolean, string
     local op: integer
     if action == "join" then
         op = RECONFIGURE_JOIN
@@ -276,9 +398,23 @@ function Node:reconfigure(action: string, id: integer): boolean, string
     else
         error("advisory_lock: unknown reconfigure action " .. action, 2)
     end
+    assert(
+        id >= 1 and id <= 4294967295 and id == math.floor(id),
+        "advisory_lock: reconfigure id must be a non-zero u32 transport id"
+    )
+    assert(
+        system >= 1 and system <= 65535 and system == math.floor(system),
+        "advisory_lock: reconfigure system must be 1..65535"
+    )
+    local bytes: any = nil
+    if action == "join" then
+        bytes = cluster_config.identity_bytes(identity)
+    end
     local rc = (
         tonumber(
-            native.lunet_lock_node_reconfigure(self._handle, op, id, POSITION_APPEND)
+            native.lunet_lock_node_reconfigure(
+                self._handle, op, id, system, bytes, POSITION_APPEND
+            )
         ) or -127
     ) as integer
     if rc == NOT_LEADER then
@@ -315,10 +451,8 @@ function Node:recover(): boolean
     )
 end
 
--- The node's live identity: the provisioned identity (the descriptor's
--- packed pair) at the genesis life, the marker's next life after a
--- dirty restart. The host compares leaders against it — after a bump
--- the descriptor row still names the superseded life.
+-- The node's live transport id: the stable addressing row, unchanged by a
+-- dirty restart. Opaque 128-bit identities never cross this Lua boundary.
 function Node:own_id(): integer
     check(
         (tonumber(native.lunet_lock_node_own_id(self._handle, self._leader)) or -127)
@@ -332,7 +466,12 @@ function Node:status(): Status
         (
             tonumber(
                 native.lunet_lock_node_status(
-                    self._handle, self._status, self._leader, self._era, self._view
+                    self._handle,
+                    self._status,
+                    self._leader,
+                    self._leader_known,
+                    self._era,
+                    self._view
                 )
             ) or -127
         ) as integer
@@ -358,6 +497,7 @@ function Node:status(): Status
     return {
         state = state,
         leader = (tonumber(self._leader[0]) or 0) as integer,
+        leader_known = (tonumber(self._leader_known[0]) or 0) ~= 0,
         era = (tonumber(self._era[0]) or 0) as integer,
         view = (tonumber(self._view[0]) or 0) as integer,
     }
@@ -450,11 +590,14 @@ function Node:leader_for_view(era: integer, view: integer): integer
         (
             tonumber(
                 native.lunet_lock_node_leader_for_view(
-                    self._handle, era, view, self._leader
+                    self._handle, era, view, self._leader, self._leader_known
                 )
             ) or -127
         ) as integer
     )
+    if (tonumber(self._leader_known[0]) or 0) == 0 then
+        return -1
+    end
     return (tonumber(self._leader[0]) or -1) as integer
 end
 
@@ -525,22 +668,32 @@ function Node:close(): boolean
     return true
 end
 
-local M: advisory_lock = {}
+local M: advisory_lock = {MAX_U128_TEXT = MAX_U128_TEXT}
 
--- The ABI member buffer carries explicit admin ids, one NUL-separated
--- "<id>:<name>" entry per genesis member, in deployment-descriptor order:
--- that order is the genesis succession sequence and each id is the member's
--- live NodeId. A member that joined a live cluster carries a ":j" suffix —
--- it sits outside the genesis order, and a node whose own name matches such
--- an entry boots the joiner way (a later life over the deployment's
--- genesis, fenced until the stream proves currency). `own` is matched by
--- name; every peer address on the ABI (receive `from`, send `to`, leader
--- outs) is a member id.
+-- The ABI member buffer carries explicit rows, one NUL-separated
+-- "<transport-u32>:<identity-u128>:<system-u16>:<name>[:j]" entry per
+-- member, in deployment-descriptor order. Descriptor order is the genesis
+-- succession sequence; a ":j" suffix sits outside it and boots the joiner
+-- way. Transport ids address endpoints; identities remain opaque u128 text.
 local function pack_members(members: {cluster_config.ClusterNode}): string
     assert(#members >= 3, "advisory_lock: at least three members are required")
     local entries: {string} = {}
     for _, member in ipairs(members) do
-        local entry = tostring(member.id) .. ":" .. member.name
+        assert(
+            member.id >= 1 and member.id <= 4294967295,
+            "advisory_lock: membership transport must be a non-zero u32"
+        )
+        assert(
+            cluster_config.identity_valid(member.identity),
+            "advisory_lock: membership identity must be a non-zero u128 decimal string"
+        )
+        local entry = tostring(member.id)
+            .. ":"
+            .. member.identity
+            .. ":"
+            .. tostring(member.system)
+            .. ":"
+            .. member.name
         if not member.genesis then
             entry = entry .. ":j"
         end
@@ -566,8 +719,11 @@ local function node_record(handle: any): Node
         _buffer = ffi.new("uint8_t[?]", MAX_DATAGRAM),
         _status = ffi.new("uint32_t[1]") as {number},
         _leader = ffi.new("uint32_t[1]") as {number},
+        _leader_known = ffi.new("uint32_t[1]") as {number},
         _state_status = ffi.new("lunet_lock_state_status[1]") as {any},
         request = Node.request,
+        bind_member = Node.bind_member,
+        unbind_member = Node.unbind_member,
         reconfigure = Node.reconfigure,
         receive = Node.receive,
         idle = Node.idle,
@@ -587,11 +743,13 @@ end
 function M.new(
     members: {cluster_config.ClusterNode},
     own: string,
+    cluster_text: string,
     state_path: string,
     journal_dir: string,
     journal_roll_bytes: integer
 ): Node
     local packed = pack_members(members)
+    local cluster = cluster_words(cluster_text).words
     assert(own:find("\0", 1, true) == nil, "advisory_lock: own member contains NUL")
     assert(
         state_path ~= "" and state_path:find("\0", 1, true) == nil,
@@ -614,6 +772,10 @@ function M.new(
                     packed,
                     #own,
                     own,
+                    cluster[1],
+                    cluster[2],
+                    cluster[3],
+                    cluster[4],
                     #state_path,
                     state_path,
                     #journal_dir,
@@ -635,11 +797,13 @@ end
 function M.new_aof(
     members: {cluster_config.ClusterNode},
     own: string,
+    cluster_text: string,
     state_path: string,
     aof_dir: string,
     flush_ms: integer
 ): Node
     local packed = pack_members(members)
+    local cluster = cluster_words(cluster_text).words
     assert(own:find("\0", 1, true) == nil, "advisory_lock: own member contains NUL")
     assert(
         state_path ~= "" and state_path:find("\0", 1, true) == nil,
@@ -659,6 +823,10 @@ function M.new_aof(
                     packed,
                     #own,
                     own,
+                    cluster[1],
+                    cluster[2],
+                    cluster[3],
+                    cluster[4],
                     #state_path,
                     state_path,
                     #aof_dir,

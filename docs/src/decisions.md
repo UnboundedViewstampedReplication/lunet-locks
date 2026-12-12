@@ -215,9 +215,10 @@ must be durable.
 
 **The substrates are settled with numbers.**
 
-- The lifecycle marker store is not the snapshot's substrate. Its payload
-  space is ~1,920 bytes — about 26 locks at 72 bytes — and every marker
-  round forces four 24 KiB writes. It fences; it does not hold a table.
+- The lifecycle marker store is not the snapshot's substrate. Its record
+  is one 112-byte lifecycle fact — cluster number, system identifier,
+  opaque identity, state — and every marker round forces four
+  sector-aligned zone writes. It fences; it does not hold a table.
 - The AOF is not the snapshot's substrate. The AOF is the
   cross-datacenter archive: cold, deep, fully hashed, riding redundancy
   across machines and regions. The crash-restart load must be fast, and

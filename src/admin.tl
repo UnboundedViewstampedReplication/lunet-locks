@@ -41,6 +41,8 @@ local record Verb
     action: string
     message_id: string
     id: integer
+    system: integer
+    identity: string
     name: string
     endpoint: string
 end
@@ -48,16 +50,42 @@ end
 local record MemberChange
     kind: string
     id: integer
+    system: integer
+    identity: string
     name: string
     endpoint: string
+end
+
+local cluster_config = require("cluster_config")
+local config = require("config")
+
+local function empty_verb(): Verb
+    return {
+        action = "",
+        message_id = "",
+        id = 0,
+        system = 0,
+        identity = "",
+        name = "",
+        endpoint = "",
+    }
+end
+
+local function empty_change(): MemberChange
+    return {
+        kind = "",
+        id = 0,
+        system = 0,
+        identity = "",
+        name = "",
+        endpoint = "",
+    }
 end
 
 local JOIN_KIND = "J"
 local LEAVE_KIND = "L"
 local ADMIN_DIRECTION = "\4"
-local MAX_U32 = 4294967294
-
-local config = require("config")
+local MAX_U32 = 4294967295
 
 local function valid_action(action: string): boolean
     return action == "join"
@@ -80,7 +108,7 @@ end
 local function valid_member_id(text: string): boolean
     local id = tonumber(text)
     return id ~= nil
-        and id >= 0
+        and id >= 1
         and id <= MAX_U32
         and id == math.floor(id)
         and text:match("^%d+$") ~= nil
@@ -89,62 +117,37 @@ end
 local function decode_verb(json: string): (boolean, Verb)
     local action = json:match('"action"%s*:%s*"([^"]*)"')
     if not valid_action(action) then
-        return false,
-            {
-                action = "",
-                message_id = "",
-                id = 0,
-                name = "",
-                endpoint = "",
-            }
+        return false, empty_verb()
     end
     local message_id = json:match('"message_id"%s*:%s*"([^"]*)"')
     local id_text = json:match('"id"%s*:%s*(%d+)')
     if message_id == nil or not valid_uuid(message_id) then
-        return false,
-            {
-                action = "",
-                message_id = "",
-                id = 0,
-                name = "",
-                endpoint = "",
-            }
+        return false, empty_verb()
     end
     if id_text == nil or not valid_member_id(id_text) then
-        return false,
-            {
-                action = "",
-                message_id = "",
-                id = 0,
-                name = "",
-                endpoint = "",
-            }
+        return false, empty_verb()
     end
     local name = ""
     local endpoint = ""
+    local system = 0
+    local identity = ""
     if action == "join" then
+        local system_text = json:match('"system"%s*:%s*(%d+)')
+        system = (system_text and tonumber(system_text) or 0) as integer
+        identity = json:match('"identity"%s*:%s*"([^"]*)"') or ""
         name = json:match('"name"%s*:%s*"([^"]*)"') or ""
         endpoint = json:match('"endpoint"%s*:%s*"([^"]*)"') or ""
-        if name:match("^[%w_-]+$") == nil then
-            return false,
-                {
-                    action = "",
-                    message_id = "",
-                    id = 0,
-                    name = "",
-                    endpoint = "",
-                }
+        if
+            system < 1
+            or system > 65535
+            or not cluster_config.identity_valid(identity)
+            or name:match("^[%w_-]+$") == nil
+        then
+            return false, empty_verb()
         end
         local ok = pcall(function() config.endpoint(endpoint) end)
         if not ok then
-            return false,
-                {
-                    action = "",
-                    message_id = "",
-                    id = 0,
-                    name = "",
-                    endpoint = "",
-                }
+            return false, empty_verb()
         end
     end
     return true,
@@ -152,6 +155,8 @@ local function decode_verb(json: string): (boolean, Verb)
             action = action,
             message_id = message_id,
             id = (id_text and tonumber(id_text) or 0) as integer,
+            system = system,
+            identity = identity,
             name = name,
             endpoint = endpoint,
         }
@@ -182,18 +187,25 @@ local function parse_u16(bytes: string): integer
     return ((bytes:byte(1) or 0) * 256 + (bytes:byte(2) or 0)) as integer
 end
 
--- The ADMIN peer payload for a join: direction byte, join kind, the member
--- id, and the length-delimited name and endpoint the peers add to their
--- addressing tables.
-local function encode_join(id: integer, name: string, endpoint: string): string
+-- The ADMIN peer payload for a join: direction byte, join kind, transport
+-- u32, system u16, identity's sixteen big-endian bytes, and the
+-- length-delimited name and endpoint peers add to their addressing tables.
+local function encode_join(
+    id: integer, system: integer, identity: string, name: string, endpoint: string
+): string
     assert(
-        valid_member_id(tostring(id)) and name:match("^[%w_-]+$") ~= nil,
+        valid_member_id(tostring(id))
+            and system >= 1
+            and system <= 65535
+            and name:match("^[%w_-]+$") ~= nil,
         "admin: invalid join member"
     )
     assert(#name <= 65535 and #endpoint <= 65535, "admin: member field too long")
     return ADMIN_DIRECTION
         .. JOIN_KIND
         .. u32_bytes(id)
+        .. u16_bytes(system)
+        .. cluster_config.identity_bytes(identity)
         .. u16_bytes(#name)
         .. name
         .. u16_bytes(#endpoint)
@@ -210,42 +222,69 @@ end
 -- Decodes an application payload that carries the ADMIN direction byte.
 -- Returns whether the payload is an admin payload, and its typed change.
 local function decode_change(payload: string): (boolean, MemberChange)
-    local nothing = {kind = "", id = 0, name = "", endpoint = ""}
+    local nothing = empty_change()
     if payload:sub(1, 1) ~= ADMIN_DIRECTION then
         return false, nothing
     end
     local kind = payload:sub(2, 2)
     if kind == JOIN_KIND then
         local rest = payload:sub(3)
-        if #rest < 4 + 2 then
+        if #rest < 4 + 2 + 16 + 2 then
             return false, nothing
         end
         local id = parse_u32(rest:sub(1, 4))
-        local name_len = parse_u16(rest:sub(5, 6))
-        if #rest < 4 + 2 + name_len + 2 then
+        local system = parse_u16(rest:sub(5, 6))
+        local identity = cluster_config.identity_text(rest:sub(7, 22))
+        local name_len = parse_u16(rest:sub(23, 24))
+        if #rest < 4 + 2 + 16 + 2 + name_len + 2 then
             return false, nothing
         end
-        local name = rest:sub(7, 6 + name_len)
-        local endpoint_len = parse_u16(rest:sub(7 + name_len, 8 + name_len))
-        if #rest < 4 + 2 + name_len + 2 + endpoint_len then
+        local name = rest:sub(25, 24 + name_len)
+        local endpoint_len = parse_u16(rest:sub(25 + name_len, 26 + name_len))
+        if #rest < 4 + 2 + 16 + 2 + name_len + 2 + endpoint_len then
             return false, nothing
         end
-        local endpoint = rest:sub(9 + name_len, 8 + name_len + endpoint_len)
-        if name:match("^[%w_-]+$") == nil then
+        local endpoint = rest:sub(27 + name_len, 26 + name_len + endpoint_len)
+        if
+            not valid_member_id(tostring(id))
+            or system < 1
+            or system > 65535
+            or not cluster_config.identity_valid(identity)
+            or name:match("^[%w_-]+$") == nil
+        then
             return false, nothing
         end
         local ok = pcall(function() config.endpoint(endpoint) end)
         if not ok then
             return false, nothing
         end
-        return true, {kind = "join", id = id, name = name, endpoint = endpoint}
+        return true,
+            {
+                kind = "join",
+                id = id,
+                system = system,
+                identity = identity,
+                name = name,
+                endpoint = endpoint,
+            }
     elseif kind == LEAVE_KIND then
         local rest = payload:sub(3)
-        if #rest < 4 then
+        if #rest ~= 4 then
             return false, nothing
         end
-        local id = parse_u32(rest:sub(1, 4))
-        return true, {kind = "leave", id = id, name = "", endpoint = ""}
+        local id = parse_u32(rest)
+        if not valid_member_id(tostring(id)) then
+            return false, nothing
+        end
+        return true,
+            {
+                kind = "leave",
+                id = id,
+                system = 0,
+                identity = "",
+                name = "",
+                endpoint = "",
+            }
     end
     return false, nothing
 end

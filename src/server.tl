@@ -16,15 +16,11 @@
 --
 -- A restarted replica reincarnates (the core's Crash-Stop-Self-Evict
 -- protocol): the native adapter classifies the durable marker dirty,
--- bumps the identity (the marker pair's next life), and announces the
--- `Reincarnation(old, new)` pair on
--- the VRR channel. The wire body IS the addressing notice — the receive
--- loop adds the new id's endpoint row when the pair arrives from the
--- socket the deployment attributes to the old id, with no application-level
--- broadcast; the old id's row stays until the reincarnation forced steps
--- evict the old identity from the serving configuration. The genesis
--- membership fingerprint is untouched: a restart changes no descriptor
--- line.
+-- mints an opaque 128-bit identity, and announces `{system, old}` on
+-- the VRR channel. The source socket keeps the descriptor's stable
+-- transport id; no opaque identity is ever a Lua number or an endpoint
+-- row key. The genesis membership fingerprint is untouched: a restart
+-- changes no descriptor line.
 --
 -- Admin verbs carry the same host robustness the lock path gets from the
 -- native adapter's exactly-once handling, at the Teal layer: the leader
@@ -98,15 +94,16 @@ local WRITE_BEHIND_MS = 500
 -- the writes complete inline at submit and the pump is a no-op.
 local STATE_TICK_MS = 1000
 local MAX_CLIENT_REQUEST = transport.MAX_DATAGRAM - transport.PEER_HEADER_BYTES - 1 - MESSAGE_ID_BYTES
--- The native adapter reports u32::MAX when no leader is known for an era/view
--- (booting or recovering cluster, or an era outside the retention window).
-local LEADER_UNKNOWN = 4294967295
+-- The native adapter reports no known leader for an era/view with its
+-- explicit leader-known flag; Lua represents that as -1.
+local LEADER_UNKNOWN = -1
 
 local record Options
     node: string
     client: string
     state: string
     cluster: string
+    descriptor: string
     nodes: {cluster_config.ClusterNode}
     heartbeat_ms: integer
     election_ms: integer
@@ -171,7 +168,7 @@ end
 
 local function usage(): string
     return "usage: lunet-run build/server.lua --node NAME --client IPv4:PORT "
-        .. "--state PATH --cluster PATH (JSONL deployment descriptor, "
+        .. "--state PATH --cluster N --descriptor PATH (JSONL deployment descriptor, "
         .. "at least three entries) "
         .. "[--heartbeat-ms N] [--election-ms N] [--recovery-ms N] "
         .. "[--event-journal-dir PATH] [--event-journal-roll-bytes N] "
@@ -187,8 +184,29 @@ local function positive(value: string, name: string): integer
     return parsed as integer
 end
 
--- The deployment descriptor is the live membership: every entry's id is the
--- replica's NodeId and its line order is the genesis succession sequence.
+local function cluster_number(value: string): string
+    assert(
+        value:match("^[0-9]+$") ~= nil,
+        "server: --cluster must be a non-negative decimal u128"
+    )
+    local digits = value:gsub("^0+", "")
+    if digits == "" then
+        digits = "0"
+    end
+    assert(
+        #digits < #advisory_lock.MAX_U128_TEXT
+            or (
+                #digits == #advisory_lock.MAX_U128_TEXT
+                and digits <= advisory_lock.MAX_U128_TEXT
+            ),
+        "server: --cluster must be a non-negative decimal u128"
+    )
+    return digits
+end
+
+-- The deployment descriptor is the live membership: each id is a stable
+-- transport row, with explicit system and opaque identity fields. Genesis
+-- line order is the succession sequence.
 local function read_descriptor(path: string): {cluster_config.ClusterNode}
     local file = io.open(path, "r")
     assert(file ~= nil, "server: cannot read cluster descriptor " .. path)
@@ -201,7 +219,9 @@ local function parse_options(argv: {string}): Options
     local node: string = ""
     local client: string = ""
     local state: string = ""
-    local cluster: string = ""
+    local cluster = ""
+    local cluster_seen = false
+    local descriptor: string = ""
     local heartbeat_ms: integer = 200
     local election_ms: integer = 1200
     local recovery_ms: integer = 2500
@@ -224,8 +244,12 @@ local function parse_options(argv: {string}): Options
             assert(state == "", "server: --state may appear once")
             state = value
         elseif flag == "--cluster" then
-            assert(cluster == "", "server: --cluster may appear once")
-            cluster = value
+            assert(not cluster_seen, "server: --cluster may appear once")
+            cluster_seen = true
+            cluster = cluster_number(value)
+        elseif flag == "--descriptor" then
+            assert(descriptor == "", "server: --descriptor may appear once")
+            descriptor = value
         elseif flag == "--heartbeat-ms" then
             heartbeat_ms = positive(value, "server: --heartbeat-ms")
         elseif flag == "--election-ms" then
@@ -252,11 +276,11 @@ local function parse_options(argv: {string}): Options
         index = index + 2
     end
     assert(
-        node ~= "" and client ~= "" and state ~= "" and cluster ~= "",
+        cluster_seen and client ~= "" and state ~= "" and descriptor ~= "",
         "server: required options missing"
     )
     config.endpoint(client)
-    local nodes = read_descriptor(cluster)
+    local nodes = read_descriptor(descriptor)
     config.members(node, nodes)
     assert(
         election_ms >= heartbeat_ms,
@@ -271,6 +295,7 @@ local function parse_options(argv: {string}): Options
         client = client,
         state = state,
         cluster = cluster,
+        descriptor = descriptor,
         nodes = nodes,
         heartbeat_ms = heartbeat_ms,
         election_ms = election_ms,
@@ -331,21 +356,19 @@ local function main(options: Options)
     local client_host, client_port = split_endpoint(options.client)
     local members = config.members(options.node, options.nodes)
     -- The deployment fingerprint is over the GENESIS membership in
-    -- descriptor line order (membership/v3): stable across live superset
+    -- descriptor line order (membership/v4): stable across live superset
     -- growth, so a joining replica's descriptor never quarantines the
     -- peers it joins; a differently-founded deployment still does.
     local fingerprint = config.genesis_fingerprint(options.nodes)
     local membership_log = "advisory-lock membership fingerprint="
         .. fingerprint
-        .. " encoding=lunet-advisory-lock/membership/v3 scope=genesis"
-    -- Live addressing is the descriptor's admin-assigned ids: the native
-    -- adapter speaks member ids on the ABI (`receive` from, send `to`,
-    -- leader outs), and this table set is the id <-> endpoint view of the
-    -- descriptor, grown at runtime by the admin broadcast (a joining
-    -- member's row is added, a departed member's rows are removed) and by
-    -- the reincarnation remap (a restarted member's row moves to its
-    -- next life's id). The live identity comes from the adapter — after a
-    -- dirty restart it is the marker's next life, not the descriptor row.
+        .. " encoding=lunet-advisory-lock/membership/v4 scope=genesis"
+    -- Live addressing is the descriptor's admin-assigned transport ids:
+    -- the native adapter maps each stable row to its current opaque
+    -- identity on receive, send and status. The descriptor and admin JOIN
+    -- broadcast carry the explicit system and identity needed to bind a
+    -- live member before its first datagram. A dirty restart changes the
+    -- identity, never the transport row.
     local endpoint_by_id: {integer: string} = {}
     local id_by_endpoint: {string: integer} = {}
     local own_id = 0
@@ -369,6 +392,7 @@ local function main(options: Options)
         node = advisory_lock.new_aof(
             options.nodes,
             options.node,
+            options.cluster,
             options.state,
             options.aof_dir,
             options.aof_flush_ms
@@ -377,6 +401,7 @@ local function main(options: Options)
         node = advisory_lock.new(
             options.nodes,
             options.node,
+            options.cluster,
             options.state,
             options.event_journal_dir,
             options.event_journal_roll_bytes
@@ -473,9 +498,10 @@ local function main(options: Options)
     end
 
     -- The membership sidecar: the lazy write-behind copy of the adopted
-    -- facts, next to the incarnation marker (whose bump semantics are
-    -- untouched). A sidecar that does not parse is ignored entirely: the
-    -- model falls back to the descriptor and discovery re-learns.
+    -- facts, next to the incarnation marker (whose identity and clean-stop
+    -- writes are authoritative). A sidecar that does not parse is ignored
+    -- entirely: the model falls back to the descriptor and discovery
+    -- re-learns.
     local sidecar_path = options.state .. ".membership"
     local boot_source = "descriptor"
     local sidecar_file = io.open(sidecar_path, "r")
@@ -530,6 +556,8 @@ local function main(options: Options)
                 .. tostring(member.weight)
                 .. ":"
                 .. member.endpoint
+                .. ":"
+                .. member.identity
         end
         return key
     end
@@ -840,7 +868,12 @@ local function main(options: Options)
     -- floor at the reconfigure gate (defence in depth: a lagging model
     -- admits, the core's folded configuration still refuses).
     local function handle_admin(
-        action: string, id: integer, name: string, endpoint: string
+        action: string,
+        id: integer,
+        system: integer,
+        identity: string,
+        name: string,
+        endpoint: string
     ): (boolean, string)
         -- The admission floor, before anything moves: no addressing row,
         -- no adapter drive, nothing in the log. The refusal settles in
@@ -854,7 +887,9 @@ local function main(options: Options)
             id_by_endpoint[endpoint] = id
         end
         local driven, proposed, leader_error = pcall(
-            function(): (boolean, string) return node:reconfigure(action, id) end
+            function(): (boolean, string)
+                return node:reconfigure(action, id, system, identity)
+            end
         )
         if not driven then
             -- A core refusal (fold gate, transition-outstanding, poisoned
@@ -887,7 +922,7 @@ local function main(options: Options)
         end
         flush(outputs)
         if action == "join" then
-            broadcast_member(admin.encode_join(id, name, endpoint))
+            broadcast_member(admin.encode_join(id, system, identity, name, endpoint))
         end
         local era = node:status().era
         local waited = 0
@@ -903,7 +938,7 @@ local function main(options: Options)
             -- Recipients only check up-to-dateness (era plus slot); a
             -- lower-era snapshot is ignored everywhere.
             local change_ok, changed = snapshot.apply_change(
-                model_members, action, id, endpoint
+                model_members, action, id, system, identity, endpoint
             )
             if change_ok then
                 model_members = changed
@@ -912,6 +947,7 @@ local function main(options: Options)
                 membership_dirty = true
             end
             if action == "leave" then
+                node:unbind_member(id)
                 broadcast_member(admin.encode_leave(id))
                 local departed = endpoint_by_id[id]
                 endpoint_by_id[id] = nil
@@ -1051,7 +1087,12 @@ local function main(options: Options)
                 end
                 admin_cache:claim(message_id)
                 local driven, ack = handle_admin(
-                    verb.action, verb.id, verb.name, verb.endpoint
+                    verb.action,
+                    verb.id,
+                    verb.system,
+                    verb.identity,
+                    verb.name,
+                    verb.endpoint
                 )
                 if driven then
                     admin_cache:settle(message_id, ack)
@@ -1126,10 +1167,10 @@ local function main(options: Options)
                 local source_endpoint = host .. ":" .. tostring(port)
                 -- Peer sources are authenticated against the descriptor's
                 -- endpoints and against the addressing rows the live
-                -- cluster taught this process (the admin broadcast, the
-                -- reincarnation remap, and an adopted snapshot's
-                -- membership): a datagram from an unlisted host:port never
-                -- reaches the fingerprint gate.
+                -- cluster taught this process (the admin broadcast
+                -- and an adopted snapshot's membership): a datagram
+                -- from an unlisted host:port never reaches the
+                -- fingerprint gate.
                 if
                     transport.source_is_member(host, port, options.nodes)
                     or id_by_endpoint[source_endpoint] ~= nil
@@ -1137,6 +1178,12 @@ local function main(options: Options)
                     local valid, kind, received_fingerprint, payload = transport.decode_peer(
                         packet
                     )
+                    local reincarnation_valid, reincarnation_system, reincarnation_old = transport.reincarnation(
+                        payload
+                    )
+                    local _ = reincarnation_valid
+                    local _ = reincarnation_system
+                    local _ = reincarnation_old
                     if valid and kind == transport.PEER_SNAPSHOT then
                         -- Membership snapshots are advisory evidence: a
                         -- foreign deployment's fingerprint drops the
@@ -1181,13 +1228,25 @@ local function main(options: Options)
                             -- not decode is dropped, never partially applied.
                             local change_valid, change = admin.decode_change(payload)
                             if change_valid then
-                                if
-                                    change.kind == "join"
-                                    and endpoint_by_id[change.id] == nil
-                                then
-                                    endpoint_by_id[change.id] = change.endpoint
-                                    id_by_endpoint[change.endpoint] = change.id
+                                if change.kind == "join" then
+                                    -- Bind before any replicated datagram
+                                    -- from the new member can arrive. The
+                                    -- binding is host-only and emits nothing.
+                                    local bound = pcall(
+                                        function()
+                                            node:bind_member(
+                                                change.id,
+                                                change.system,
+                                                change.identity
+                                            )
+                                        end
+                                    )
+                                    if bound then
+                                        endpoint_by_id[change.id] = change.endpoint
+                                        id_by_endpoint[change.endpoint] = change.id
+                                    end
                                 elseif change.kind == "leave" then
+                                    node:unbind_member(change.id)
                                     local departed = endpoint_by_id[change.id]
                                     endpoint_by_id[change.id] = nil
                                     if departed ~= nil then
@@ -1243,6 +1302,8 @@ local function main(options: Options)
                                             local driven, ack = handle_admin(
                                                 verb.action,
                                                 verb.id,
+                                                verb.system,
+                                                verb.identity,
                                                 verb.name,
                                                 verb.endpoint
                                             )
@@ -1343,40 +1404,10 @@ local function main(options: Options)
                         end
                     elseif valid and kind == transport.PEER_VRR then
                         local replica = id_by_endpoint[source_endpoint]
-                        -- The reincarnation remap: a `Reincarnation(old,
-                        -- new)` announcement arriving from the socket the
-                        -- deployment attributes to `old` IS the restarted
-                        -- process's entry ticket — the wire body is the
-                        -- notice, no application broadcast. The row for
-                        -- the new identity is ADDED at the source
-                        -- endpoint (the remap law: `new` is `old`'s next
-                        -- life — same system half, crash counter + 1)
-                        -- and the announcement is delivered attributed to
-                        -- the new identity, where the core's own gates
-                        -- apply (only the leader acts; a forged or
-                        -- degenerate pair is dropped by name). The old
-                        -- id's row STAYS: the serving configuration every
-                        -- peer's core folded still names it, its send
-                        -- targets the same socket the new identity binds,
-                        -- and the row leaves only when the identity does
-                        -- — the reincarnation forced steps evict it and
-                        -- the core stops addressing it.
-                        local pair_valid, pair_old, pair_new = transport.reincarnation_pair(
-                            payload
-                        )
-                        if
-                            pair_valid
-                            and replica == pair_old
-                            and transport.apply_reincarnation_remap(
-                                endpoint_by_id,
-                                id_by_endpoint,
-                                source_endpoint,
-                                pair_old,
-                                pair_new
-                            )
-                        then
-                            replica = pair_new
-                        end
+                        -- `{system, old}` keys reincarnation but carries
+                        -- no transport coordinate. The source socket keeps
+                        -- its descriptor transport row; opaque identities
+                        -- are resolved only inside the native adapter.
                         if replica ~= nil then
                             if node:status().leader == replica then
                                 leader_elapsed_ms = 0

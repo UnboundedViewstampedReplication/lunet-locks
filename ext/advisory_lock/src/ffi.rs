@@ -43,7 +43,7 @@ use crate::spi::{CommitHook, NoOpHook};
 use crate::state::{self, FileStateStore, StateStore};
 #[cfg(any(test, debug_assertions))]
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsString, c_void};
 use std::io;
 use std::mem::{offset_of, size_of};
@@ -55,13 +55,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, trace, warn};
 use vrr::configuration::{EraTable, INIT_SLOT, MAX_MEMBERS, SystemOperation, VOID_SLOT};
 use vrr::effects::{Effect, Stability};
-use vrr::ids::{
-    Ballot, CrashCounter, Era, NodeId, Operation, OperationId, Slot, SystemId, Tick, View,
-};
+use vrr::ids::{Ballot, Era, NodeId, Operation, OperationId, Slot, SystemId, Tick, View};
 use vrr::journal::{Journal, LogEntry, Payload, SegmentedLog};
-use vrr::lifecycle::{
-    self, BootError, BootOutcome, Bumped, Crashed, LifecycleStore, Marker, Running, Vouched,
-};
+use vrr::lifecycle::{self, BootError, BootOutcome, Bumped, LifecycleStore, Session, Vouched};
 use vrr::message::{Body, Message};
 use vrr::observe::Diagnostic;
 use vrr::progress::Status;
@@ -73,7 +69,7 @@ use vrr::replica::{
 use vrr::timeout::UNFLUSHED_RUNBOOK;
 use vrr::wire::{Pack, Tag, Unpack, UnpackError};
 
-use crate::marker_store::{GateStore, SinkDoor, drain_sink, sink_guard};
+use crate::marker_store::{GateStore, SinkDoor, sink_guard};
 
 /// An invariant of the adapter: the condition either holds or the process
 /// dies — in every build, tests and release alike. Exported so downstream
@@ -180,15 +176,9 @@ pub const PRIMARY_TIMEOUT_MS: u64 = 5000;
 const EVIDENCE_BUDGET: usize = 8192;
 
 /// Leader/primary unknown (era outside the core's retention window, or the void configuration).
-const LEADER_UNKNOWN: u32 = u32::MAX;
-
-/// The packing's halves: the system identifier is the high sixteen bits of a
-/// packed `NodeId`, the crash counter the low sixteen.
-const SYSTEM_HALF_SHIFT: u32 = 16;
-
 struct Queued {
     kind: u32,
-    to: u32,
+    to: NodeId,
     era: u32,
     view: u32,
     slot: u64,
@@ -204,6 +194,9 @@ struct Construction {
 
 pub struct Node {
     replica: Core,
+    /// Host-local transport ids mapped to the core's opaque identities.
+    identity_by_transport: HashMap<u32, NodeId>,
+    transport_by_identity: HashMap<NodeId, u32>,
     outputs: VecDeque<Queued>,
     service: Service,
     /// message_id bytes -> cached response bytes, for duplicate replay (B2).
@@ -216,13 +209,13 @@ pub struct Node {
     sweep_seq: u64,
     /// The recorded reason of the first self-arrest observation.
     fault_note: Option<String>,
-    /// The superseded identity on a dirty restart: the fenced-boot drives
-    /// re-announce `Reincarnation(old, new)` until the node seats.
-    reincarnate_from: Option<NodeId>,
-    /// The descriptor's member ids: the address space `receive` accepts.
-    known_ids: HashSet<u32>,
+    /// The durable system identifier and the identity it superseded, when
+    /// the marker read supplied one. Dirty boots re-announce until seated.
+    reincarnation: Option<(SystemId, Option<NodeId>)>,
+    /// The descriptor row's system identifier for each transport address.
+    system_by_transport: HashMap<u32, SystemId>,
     last_view: Option<(u32, u32)>,
-    last_leader: Option<u32>,
+    last_leader: Option<NodeId>,
     last_config_era: Option<u32>,
     /// The lock-event sink: `None` when journaling is disabled or errored.
     sink: SinkDoor,
@@ -238,10 +231,8 @@ pub struct Node {
     state_loaded: bool,
     /// The commit seam: a trigger fired at each applied commit.
     commit_hook: Arc<Mutex<dyn CommitHook>>,
-    /// The boot gate's latched session: the Running typestate the stop path drives.
-    session: Option<Running<GateStore>>,
-    /// The crashed classification's engine session, held for the seated witness's latch.
-    deferred: Option<Crashed<GateStore>>,
+    /// The read-only boot session; only its stop path commits markers.
+    session: Option<Session<GateStore>>,
     /// The drain point's wire-closed flag: set before any marker write at stop.
     stopped: bool,
     /// The Flight Recorder's tape (`flight-recorder` feature); `None` without it.
@@ -282,45 +273,7 @@ impl Node {
         let code = self.drive_at_inner(at, event);
         #[cfg(feature = "flight-recorder")]
         self.flight_log("drive-out", serde_json::json!({ "code": code }));
-        self.settle_deferred_latch();
         code
-    }
-
-    fn settle_deferred_latch(&mut self) {
-        if self.poisoned || self.stopped {
-            return;
-        }
-        let Some(crashed) = self.deferred.take() else {
-            return;
-        };
-        let Some(witness) = self.replica.rejoined() else {
-            self.deferred = Some(crashed);
-            return;
-        };
-        match crashed.latch(witness) {
-            Ok(running) => {
-                trace_line!("boot.deferred-latch");
-                let snapshot = self.replica.observer().read();
-                info!(
-                    ts = log_millis(),
-                    event = "deferred-latch",
-                    node = self.replica.own().0,
-                    identity = running.identity().0,
-                    era = snapshot.era,
-                    view = snapshot.view,
-                    "the deferred latch landed: the bumped identity is durable"
-                );
-                self.session = Some(running);
-            }
-            Err((crashed, error)) => {
-                trace_line!("boot.deferred-latch-refused");
-                eprintln!(
-                    "lunet-advisory-lock: the deferred latch write failed ({error:?}); \
-                     the marker stays at the crashed identity and the latch retries"
-                );
-                self.deferred = Some(crashed);
-            }
-        }
     }
 
     fn drive_at_inner(&mut self, at: u64, event: Input) -> i32 {
@@ -421,7 +374,7 @@ impl Node {
     fn sweep_expired(&mut self) {
         const SWEEP_BUDGET: usize = 8;
         const SYSTEM_CLIENT: u64 = 0;
-        if self.primary_index() != self.replica.own().0 {
+        if self.primary_index() != Some(self.replica.own()) {
             return;
         }
         let Ok(now) = unix_millis() else {
@@ -517,7 +470,7 @@ impl Node {
     }
 
     #[cfg(feature = "flight-recorder")]
-    fn flight_bytes_in(&mut self, kind: &str, from: u32, bytes: &[u8]) {
+    fn flight_bytes_in(&mut self, kind: &str, from: NodeId, bytes: &[u8]) {
         self.flight_log(
             kind,
             serde_json::json!({
@@ -565,8 +518,12 @@ impl Node {
                 "era": target.era.0,
                 "view": target.view.0,
             }),
-            Input::Reincarnate { old } => {
-                serde_json::json!({"input": "reincarnate", "old": old.0})
+            Input::Reincarnate { system, old } => {
+                serde_json::json!({
+                    "input": "reincarnate",
+                    "system": system.get(),
+                    "old": old.map(|old| old.0),
+                })
             }
             Input::SubmitPlan { .. } => {
                 serde_json::json!({"input": "submit-plan"})
@@ -575,6 +532,7 @@ impl Node {
     }
 
     fn report(&mut self) {
+        self.reconcile_transport_identities();
         let diagnostic = self.replica.observer().read_diagnostic();
         if diagnostic != Diagnostic::None {
             let snapshot = self.replica.observer().read();
@@ -601,17 +559,17 @@ impl Node {
             self.last_view = Some((snapshot.era, snapshot.view));
         }
         let leader = self.primary_index();
-        if self.last_leader != Some(leader) {
+        if self.last_leader != leader {
             info!(
                 ts = log_millis(),
                 event = "leader-change",
                 node = self.replica.own().0,
                 era = snapshot.era,
                 view = snapshot.view,
-                leader,
+                leader = ?leader,
                 "leader change"
             );
-            self.last_leader = Some(leader);
+            self.last_leader = leader;
         }
         let config_era = self.replica.progress().config().current().era.0;
         invariant!(
@@ -653,7 +611,7 @@ impl Node {
                 }
                 self.outputs.push_back(Queued {
                     kind: OUTPUT_SEND,
-                    to: to.0,
+                    to,
                     era: header.view.era.0,
                     view: header.view.view.0,
                     slot: header.slot.0,
@@ -783,7 +741,7 @@ impl Node {
                     }
                     self.outputs.push_back(Queued {
                         kind: OUTPUT_REPLY,
-                        to: 0,
+                        to: NodeId::new(0),
                         era: 0,
                         view: 0,
                         slot: 0,
@@ -803,19 +761,18 @@ impl Node {
         }
     }
 
-    fn primary_index(&self) -> u32 {
+    fn primary_index(&self) -> Option<NodeId> {
         let current = self.replica.progress().current();
         self.leader_for(current.era.0, current.view.0)
     }
 
-    fn leader_for(&self, era: u32, view: u32) -> u32 {
-        let Some(record) = self.replica.progress().config().record(vrr::ids::Era(era)) else {
-            return LEADER_UNKNOWN;
-        };
-        match record.config.primary(vrr::ids::View(view)) {
-            Some(node) => node.0,
-            None => LEADER_UNKNOWN,
-        }
+    fn leader_for(&self, era: u32, view: u32) -> Option<NodeId> {
+        let record = self
+            .replica
+            .progress()
+            .config()
+            .record(vrr::ids::Era(era))?;
+        record.config.primary(vrr::ids::View(view))
     }
 }
 
@@ -823,7 +780,7 @@ impl Node {
 /// peer datagram (`kind == 1`) or a client reply (`kind == 2`).
 pub struct NodeOutput {
     pub kind: u32,
-    pub to: u32,
+    pub to: NodeId,
     pub era: u32,
     pub view: u32,
     pub slot: u64,
@@ -837,7 +794,7 @@ pub struct NodeOutput {
 #[derive(Debug)]
 pub struct NodeStatus {
     pub state: u32,
-    pub leader: u32,
+    pub leader: Option<NodeId>,
     pub era: u32,
     pub view: u32,
     pub config_era: u32,
@@ -1037,6 +994,7 @@ impl Node {
     pub fn open(
         members: &str,
         own: &str,
+        cluster: u128,
         state: &str,
         journal_dir: Option<&str>,
         roll_bytes: u32,
@@ -1047,6 +1005,7 @@ impl Node {
             node_from_parts(
                 members.as_bytes(),
                 own.as_bytes(),
+                cluster,
                 state.as_bytes(),
                 journal_dir.filter(|dir| !dir.is_empty()),
                 roll_bytes,
@@ -1070,6 +1029,7 @@ impl Node {
     pub fn open_with_seams(
         members: &str,
         own: &str,
+        cluster: u128,
         state: &str,
         journal_dir: Option<&str>,
         roll_bytes: u32,
@@ -1083,6 +1043,7 @@ impl Node {
             node_from_parts(
                 members.as_bytes(),
                 own.as_bytes(),
+                cluster,
                 state.as_bytes(),
                 journal_dir.filter(|dir| !dir.is_empty()),
                 roll_bytes,
@@ -1104,6 +1065,7 @@ impl Node {
     pub fn open_aof(
         members: &str,
         own: &str,
+        cluster: u128,
         state: &str,
         aof_dir: &str,
         flush_ms: Option<u64>,
@@ -1113,6 +1075,7 @@ impl Node {
             node_from_aof(
                 members.as_bytes(),
                 own.as_bytes(),
+                cluster,
                 state.as_bytes(),
                 aof_dir,
                 flush_ms.map(Duration::from_millis),
@@ -1127,9 +1090,11 @@ impl Node {
     /// The E2 experiment variant: same grammar as [`Node::open`], plus the
     /// recovery-boundary flush variant and its scratch directory. The C ABI
     /// never takes this path.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_with_recovery_flush(
         members: &str,
         own: &str,
+        cluster: u128,
         state: &str,
         journal_dir: Option<&str>,
         roll_bytes: u32,
@@ -1146,6 +1111,7 @@ impl Node {
             node_from_sink(
                 members.as_bytes(),
                 own.as_bytes(),
+                cluster,
                 state.as_bytes(),
                 journal,
                 Some((variant, PathBuf::from(scratch_dir))),
@@ -1169,6 +1135,7 @@ impl Node {
     pub fn open_bench(
         members: &str,
         own: &str,
+        cluster: u128,
         journal_dir: Option<&str>,
         roll_bytes: u32,
         store_ctl: &str,
@@ -1179,6 +1146,7 @@ impl Node {
             node_from_sink(
                 members.as_bytes(),
                 own.as_bytes(),
+                cluster,
                 b"bench",
                 journal,
                 None,
@@ -1200,7 +1168,7 @@ impl Node {
     pub fn request(&mut self, json: &[u8]) -> i32 {
         trace!(len = json.len(), "node request entry");
         #[cfg(feature = "flight-recorder")]
-        self.flight_bytes_in("request-in", 0, json);
+        self.flight_bytes_in("request-in", NodeId::new(0), json);
         if self.stopped {
             return STOPPED;
         }
@@ -1215,7 +1183,7 @@ impl Node {
         if let Some(cached) = self.replies.get(&message_id) {
             self.outputs.push_back(Queued {
                 kind: OUTPUT_REPLY,
-                to: 0,
+                to: NodeId::new(0),
                 era: 0,
                 view: 0,
                 slot: 0,
@@ -1243,8 +1211,8 @@ impl Node {
 
     /// Deliver one peer datagram payload attributed to member id `from`
     /// (the host has already authenticated the source endpoint).
-    pub fn receive(&mut self, from: u32, data: &[u8]) -> i32 {
-        trace!(from, len = data.len(), "node receive entry");
+    pub fn receive(&mut self, from: NodeId, data: &[u8]) -> i32 {
+        trace!(from = %from, len = data.len(), "node receive entry");
         #[cfg(feature = "flight-recorder")]
         self.flight_bytes_in("receive-in", from, data);
         if self.stopped {
@@ -1253,15 +1221,6 @@ impl Node {
         if data.len() > MAX_DATAGRAM {
             return TOO_LARGE;
         }
-        invariant!(
-            self.known_ids.contains(&from)
-                || self
-                    .known_ids
-                    .iter()
-                    .any(|known| (known >> SYSTEM_HALF_SHIFT) == (from >> SYSTEM_HALF_SHIFT)),
-            "message from an unknown peer id (from={from}, len={})",
-            data.len()
-        );
         let message = match Message::unpack_from(data) {
             Ok(message) => message,
             Err(UnpackError::Incomplete { .. } | UnpackError::Malformed(_)) => {
@@ -1272,7 +1231,7 @@ impl Node {
                     node = self.replica.own().0,
                     era = snapshot.era,
                     view = snapshot.view,
-                    from,
+                    from = %from,
                     len = data.len(),
                     "undecodable peer datagram discarded"
                 );
@@ -1284,7 +1243,7 @@ impl Node {
                 ts = log_millis(),
                 event = "nominate-in",
                 node = self.replica.own().0,
-                from,
+                from = %from,
                 era = message.header.view.era.0,
                 view = message.header.view.view.0,
                 slot = message.header.slot.0,
@@ -1293,7 +1252,7 @@ impl Node {
             );
         }
         trace!(
-            from,
+            from = %from,
             len = data.len(),
             era = message.header.view.era.0,
             view = message.header.view.view.0,
@@ -1306,7 +1265,7 @@ impl Node {
                 ts = log_millis(),
                 event = "payload-gate-refused",
                 node = self.replica.own().0,
-                from,
+                from = %from,
                 era = message.header.view.era.0,
                 view = message.header.view.view.0,
                 slot = message.header.slot.0,
@@ -1314,10 +1273,7 @@ impl Node {
             );
             return VRR_MESSAGE;
         }
-        self.drive(Input::Peer {
-            from: NodeId(from),
-            message,
-        })
+        self.drive(Input::Peer { from, message })
     }
 
     /// Heartbeat tick.
@@ -1381,9 +1337,55 @@ impl Node {
         );
     }
 
-    /// One fenced-boot drive: ticks the node, re-announcing a dirty
-    /// restart's `Input::Reincarnate { old }` first on every drive until
-    /// it stops being fenced (§8). Never fabricates recovered state.
+    /// Bind a host transport address to an opaque identity and system.
+    /// Peers learn a joining member's endpoint before its commit; this is
+    /// host addressing only and emits no protocol transition or output.
+    pub fn bind_member(&mut self, transport: u32, system: u16, identity: NodeId) -> i32 {
+        if self.stopped {
+            return STOPPED;
+        }
+        if transport == 0 || !identity.is_lawful() {
+            return INVALID;
+        }
+        let Some(system) = SystemId::new(system) else {
+            return INVALID;
+        };
+        if self.identity_by_transport.get(&transport) == Some(&identity)
+            && self.transport_by_identity.get(&identity) == Some(&transport)
+            && self.system_by_transport.get(&transport) == Some(&system)
+        {
+            return OK;
+        }
+        if self.identity_by_transport.contains_key(&transport)
+            || self.transport_by_identity.contains_key(&identity)
+            || self
+                .system_by_transport
+                .values()
+                .any(|known| *known == system)
+        {
+            return INVALID;
+        }
+        self.identity_by_transport.insert(transport, identity);
+        self.transport_by_identity.insert(identity, transport);
+        self.system_by_transport.insert(transport, system);
+        OK
+    }
+
+    /// Drop a departed member's host addressing binding.
+    pub fn unbind_member(&mut self, transport: u32) -> i32 {
+        if self.stopped {
+            return STOPPED;
+        }
+        let Some(identity) = self.identity_by_transport.remove(&transport) else {
+            return INVALID;
+        };
+        self.transport_by_identity.remove(&identity);
+        self.system_by_transport.remove(&transport);
+        OK
+    }
+
+    /// One fenced-boot drive: re-announces a dirty restart's system and
+    /// optional old identity before ticking. Never fabricates recovered state.
     pub fn recover(&mut self) -> i32 {
         if self.poisoned {
             return SERVICE;
@@ -1391,15 +1393,16 @@ impl Node {
         if self.stopped {
             return STOPPED;
         }
-        if let Some(old) = self.reincarnate_from {
+        if let Some((system, old)) = self.reincarnation {
             debug!(
                 ts = log_millis(),
                 event = "fenced-boot-reincarnate",
                 node = self.replica.own().0,
-                old = old.0,
+                system = system.get(),
+                old = old.map(|old| old.0),
                 "fenced-boot drive: re-announcing the reincarnation"
             );
-            let result = self.drive(Input::Reincarnate { old });
+            let result = self.drive(Input::Reincarnate { system, old });
             if result != OK {
                 return result;
             }
@@ -1416,7 +1419,7 @@ impl Node {
     /// Drive a reconfiguration operation on this node: `op` is one of the
     /// `RECONFIGURE_*` codes, `member` the target member id, `position` the
     /// join succession position (`POSITION_APPEND` appends at the end).
-    pub fn reconfigure(&mut self, op: u32, member: u32, position: u32) -> i32 {
+    pub fn reconfigure(&mut self, op: u32, member: NodeId, system: u16, position: u32) -> i32 {
         if self.stopped {
             return STOPPED;
         }
@@ -1436,14 +1439,19 @@ impl Node {
         } else {
             position
         };
-        let system = match op {
+        let join_system = match SystemId::new(system) {
+            Some(system) => system,
+            None => return INVALID,
+        };
+        let operation = match op {
             RECONFIGURE_JOIN => SystemOperation::Join {
-                node: NodeId(member),
+                system: join_system,
+                node: member,
                 position,
             },
-            RECONFIGURE_INCREMENT => SystemOperation::Increment(NodeId(member)),
-            RECONFIGURE_DECREMENT => SystemOperation::Decrement(NodeId(member)),
-            RECONFIGURE_LEAVE => SystemOperation::Leave(NodeId(member)),
+            RECONFIGURE_INCREMENT => SystemOperation::Increment(member),
+            RECONFIGURE_DECREMENT => SystemOperation::Decrement(member),
+            RECONFIGURE_LEAVE => SystemOperation::Leave(member),
             _ => return INVALID,
         };
         if matches!(op, RECONFIGURE_DECREMENT | RECONFIGURE_LEAVE)
@@ -1453,22 +1461,24 @@ impl Node {
             let member_voting = ids
                 .iter()
                 .zip(&weights)
-                .any(|(id, weight)| id.0 == member && *weight > 0);
+                .any(|(id, weight)| id.0 == member.0 && *weight > 0);
             if member_voting && voting <= 3 {
                 return CONFIG;
             }
         }
         let pivot = match op {
             RECONFIGURE_JOIN | RECONFIGURE_LEAVE => None,
-            _ => self.derived_pivot(&system),
+            _ => self.derived_pivot(&operation),
         };
-        self.drive(Input::Reconfigure { op: system, pivot })
+        self.drive(Input::Reconfigure {
+            op: operation,
+            pivot,
+        })
     }
 
     /// The graceful stop, in the contract's write order: the wire closes
-    /// first (every further inbound entry reports STOPPED), the sink drains,
-    /// the lock table flushes eagerly, then the two marker rounds write.
-    /// Idempotent; a failed round or drain reports SERVICE.
+    /// first, then stopping is recorded, the sink drains and the lock table
+    /// flushes alongside it, and finally the flushed round is recorded.
     pub fn stop(&mut self) -> i32 {
         if self.stopped {
             trace_line!("stop.idempotent");
@@ -1493,52 +1503,21 @@ impl Node {
             view = ballot.view,
             "stop: the wire is closed, the in-memory state is final"
         );
+        let identity = self.replica.own();
         let Some(session) = self.session.take() else {
-            trace_line!("stop.unseated");
-            #[cfg(feature = "flight-recorder")]
-            self.flight_log(
-                "stop",
-                serde_json::json!({
-                    "path": "stop.unseated",
-                    "node": self.replica.own().0,
-                }),
-            );
-            let drained = drain_sink(&mut sink_guard(&self.sink));
-            if let Err(error) = drained {
-                trace_line!("stop.refuse.unseated-drain");
-                eprintln!(
-                    "lunet-advisory-lock: the stop drain failed ({error}); \
-                           the markers hold the crash's evidence; {UNFLUSHED_RUNBOOK}"
-                );
-                #[cfg(feature = "flight-recorder")]
-                self.flight_log(
-                    "stop-drain",
-                    serde_json::json!({ "what": "the stop drain failed", "error": error.to_string() }),
-                );
-                return SERVICE;
-            }
-            info!(
-                ts = log_millis(),
-                event = "stop-unseated-drain",
-                node = self.replica.own().0,
-                era = ballot.era,
-                view = ballot.view,
-                "stop: the unseated window drains and exits; the next boot derives the next life"
-            );
             return OK;
         };
         trace_line!("stop.round.begin");
+        let _ = identity;
         #[cfg(feature = "flight-recorder")]
         self.flight_log(
             "marker",
             serde_json::json!({
                 "what": "the halt's first round (Stopping) begins",
-                "identity": session.identity().0,
+                "identity": identity.0,
                 "state": tbio::marker::MarkerState::Stopped.code(),
             }),
         );
-        #[cfg(feature = "flight-recorder")]
-        let identity = session.identity();
         let halting = match session.begin_stop() {
             Ok(halting) => halting,
             Err((_, error)) => {
@@ -1634,10 +1613,42 @@ impl Node {
         OK
     }
 
-    /// The live identity: the descriptor id at incarnation 0, the bumped
-    /// high-band id after a dirty restart.
-    pub fn own_id(&self) -> u32 {
-        self.replica.own().0
+    /// The committed membership is authoritative after reincarnation or a
+    /// join. The descriptor supplies the genesis association only; routing
+    /// follows the identities the protocol commits, including a replacement.
+    fn reconcile_transport_identities(&mut self) {
+        let current = self.replica.progress().config().current();
+        for member in current.config.order() {
+            let Some(transport) = self
+                .system_by_transport
+                .iter()
+                .find_map(|(transport, system)| (*system == member.system).then_some(*transport))
+            else {
+                continue;
+            };
+            if self.identity_by_transport.get(&transport) != Some(&member.node) {
+                self.identity_by_transport.insert(transport, member.node);
+            }
+            self.transport_by_identity.insert(member.node, transport);
+        }
+    }
+
+    fn identity_for_transport(&self, transport: u32) -> Option<NodeId> {
+        self.identity_by_transport.get(&transport).copied()
+    }
+
+    fn transport_for_identity(&self, identity: NodeId) -> Option<u32> {
+        self.transport_by_identity.get(&identity).copied()
+    }
+
+    /// The live opaque 128-bit identity.
+    pub fn own_id(&self) -> NodeId {
+        self.replica.own()
+    }
+
+    /// The live identity as its sixteen big-endian wire bytes.
+    pub fn own_id_bytes(&self) -> [u8; 16] {
+        self.replica.own().0.to_be_bytes()
     }
 
     /// The status snapshot (see `NodeStatus`).
@@ -1706,7 +1717,7 @@ impl Node {
         );
         trace!(
             kind = queued.kind,
-            to = queued.to,
+            to = %queued.to,
             era = queued.era,
             view = queued.view,
             slot = queued.slot,
@@ -1846,14 +1857,13 @@ fn valid_message_payloads(message: &Message) -> bool {
     }
 }
 
+#[derive(Debug)]
 struct MemberEntry {
-    id: u32,
+    transport: u32,
+    system: u16,
+    identity: u128,
     name: String,
     joined: bool,
-}
-
-fn provisioned_identity(id: u32) -> bool {
-    NodeId::from(id).system_id().is_some() && (id & 0xffff) == 1
 }
 
 /// Reconfiguration operation codes for `lunet_lock_node_reconfigure`.
@@ -1867,22 +1877,45 @@ pub const POSITION_APPEND: u32 = u32::MAX;
 
 fn parse_member_entry(entry: &[u8]) -> Option<MemberEntry> {
     let text = std::str::from_utf8(entry).ok()?;
-    let (id_text, rest) = text.split_once(':')?;
-    let id = id_text.parse::<u32>().ok()?;
-    let (name, joined) = match rest.split_once(':') {
-        Some((name, "j")) => (name, true),
-        Some(_) => return None,
-        None => (rest, false),
+    let (prefix, name, joined) = match text.rsplit_once(':') {
+        Some((prefix, "j")) => {
+            let (prefix, name) = prefix.rsplit_once(':')?;
+            (prefix, name, true)
+        }
+        Some((prefix, name)) => (prefix, name, false),
+        None => return None,
     };
+    let (transport, identity, system) = if prefix.matches(':').count() == 2 {
+        let mut fields = prefix.split(':');
+        let transport = fields.next()?.parse::<u32>().ok()?;
+        let identity_text = fields.next()?;
+        let identity = if let Some(hex) = identity_text.strip_prefix("0x") {
+            u128::from_str_radix(hex, 16).ok()?
+        } else {
+            identity_text.parse::<u128>().ok()?
+        };
+        let system = fields.next()?.parse::<u16>().ok()?;
+        (transport, identity, system)
+    } else {
+        let (identity_text, system_text) = prefix.split_once(':')?;
+        let identity = identity_text.parse::<u128>().ok()?;
+        let system = system_text.parse::<u16>().ok()?;
+        (u32::try_from(identity).ok()?, identity, system)
+    };
+    if transport == 0 || identity == 0 || system == 0 || name.is_empty() {
+        return None;
+    }
     Some(MemberEntry {
-        id,
+        transport,
+        system,
+        identity,
         name: name.to_owned(),
         joined,
     })
 }
 
 fn joiner_parts(
-    genesis_order: Vec<NodeId>,
+    genesis_order: Vec<vrr::configuration::Member>,
 ) -> Result<(SegmentedLog, PersistedProgress, Arc<EraTable>), i32> {
     let table = EraTable::genesis()
         .extend(&SystemOperation::Void, VOID_SLOT)
@@ -1944,13 +1977,6 @@ fn unix_millis() -> Result<u64, i32> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SERVICE)
         .and_then(|duration| u64::try_from(duration.as_millis()).map_err(|_| SERVICE))
-}
-
-fn marker_line(system: u16, crash: u16, marker: Marker) -> String {
-    format!(
-        "{system} {crash} {}\n",
-        crate::marker_store::projection_word(marker)
-    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2023,62 +2049,11 @@ pub(crate) fn read_view_record(path: &Path) -> std::io::Result<Option<ViewRecord
     })
 }
 
-pub(crate) fn parse_marker(text: &str) -> Option<(u16, u16, Marker)> {
-    let line = text.trim();
-    let (system_text, rest) = line.split_once(' ')?;
-    let (crash_text, marker_text) = rest.split_once(' ')?;
-    let system = system_text.parse::<u16>().ok()?;
-    let crash = crash_text.parse::<u16>().ok()?;
-    if system == 0 || crash == 0 {
-        return None;
-    }
-    let marker = match marker_text {
-        "flushed" => Marker::Stopped,
-        "stopped" => Marker::Stopping,
-        "unflushed" => Marker::Joining,
-        _ => return None,
-    };
-    Some((system, crash, marker))
-}
-
-pub(crate) fn read_marker(path: &Path) -> std::io::Result<(u16, u16, Marker)> {
-    parse_marker(&StdDisk.read_to_string(path)?)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid marker"))
-}
-
-pub(crate) fn write_marker(
-    path: &Path,
-    system: u16,
-    crash: u16,
-    marker: Marker,
-) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let base = path.file_name().unwrap_or_default();
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let mut temporary = OsString::from(".");
-    temporary.push(base);
-    temporary.push(format!(".tmp-{}-{unique}", std::process::id()));
-    let temporary = parent.join(temporary);
-    let mut file = StdDisk.create_new_write(&temporary)?;
-    let result = (|| {
-        file.write_all(marker_line(system, crash, marker).as_bytes())?;
-        file.sync_all()?;
-        StdDisk.rename(&temporary, path)?;
-        sync_parent(&StdDisk, path)
-    })();
-    if result.is_err() {
-        let _ = StdDisk.remove_file(&temporary);
-    }
-    result
-}
-
 #[derive(Debug)]
 struct BootDecision {
-    session: Option<Running<GateStore>>,
-    deferred: Option<Crashed<GateStore>>,
+    session: Session<GateStore>,
     identity: NodeId,
+    system: SystemId,
     vouched: Option<Vouched>,
     pair: Option<Bumped>,
     flush: Option<FlushOutcome>,
@@ -2089,6 +2064,7 @@ fn boot_gate(
     disk: &dyn Disk,
     store: GateStore,
     system: SystemId,
+    genesis_identity: NodeId,
     recovery: Option<(&RecoveryFlush, &Path)>,
 ) -> Result<BootDecision, i32> {
     let refuse = |what: String| -> i32 {
@@ -2105,12 +2081,6 @@ fn boot_gate(
                 "the marker set is torn beyond the quorum read".to_string(),
             ))
         }
-        Err((_, BootError::Exhausted(identity))) => {
-            trace_line!("boot.refuse.exhausted");
-            Err(refuse(format!(
-                "the identity {identity:?} cannot be bumped"
-            )))
-        }
         Err((_, BootError::Store(error))) => {
             trace_line!("boot.refuse.store");
             Err(refuse(format!(
@@ -2119,22 +2089,16 @@ fn boot_gate(
         }
         Ok(BootOutcome::First(first)) => {
             trace_line!("boot.first");
-            let genesis = NodeId::new(
-                system,
-                CrashCounter::new(1).expect("the genesis life's counter is non-zero"),
-            );
-            let session = match first.latch(genesis) {
-                Ok(session) => session,
-                Err((_, error)) => {
-                    trace_line!("boot.refuse.first-latch");
-                    return Err(refuse(format!("the first latch write failed: {error}")));
-                }
-            };
-            trace_line!("boot.first-latch");
+            if !genesis_identity.is_lawful() {
+                return Err(refuse(
+                    "the descriptor's genesis identity was zero".to_string(),
+                ));
+            }
+            trace_line!("boot.first-start");
             Ok(BootDecision {
-                session: Some(session),
-                deferred: None,
-                identity: genesis,
+                session: first.start(genesis_identity),
+                identity: genesis_identity,
+                system,
                 vouched: None,
                 pair: None,
                 flush: None,
@@ -2151,18 +2115,12 @@ fn boot_gate(
             if restored.is_some() {
                 trace_line!("boot.restored-view");
             }
-            let (session, vouched) = match clean.latch() {
-                Ok(latched) => latched,
-                Err((_, error)) => {
-                    trace_line!("boot.refuse.clean-latch");
-                    return Err(refuse(format!("the clean latch write failed: {error}")));
-                }
-            };
-            trace_line!("boot.clean-latch");
+            let (session, vouched) = clean.start();
+            trace_line!("boot.clean-start");
             Ok(BootDecision {
-                session: Some(session),
-                deferred: None,
+                session,
                 identity,
+                system,
                 vouched: Some(vouched),
                 pair: None,
                 flush: None,
@@ -2171,35 +2129,38 @@ fn boot_gate(
         }
         Ok(BootOutcome::Crashed(crashed)) => {
             trace_line!("boot.crashed");
-            let pair = match crashed.pair() {
-                Ok(pair) => pair,
-                Err(refusal) => {
-                    trace_line!("boot.refuse.pair");
-                    return Err(refuse(format!("the replacement pair refused: {refusal:?}")));
-                }
-            };
-            crashed.store().emission_gate(pair.new).map_err(|error| {
-                trace_line!("boot.refuse.emission-gate");
-                refuse(format!("the crash bump's marker write failed: {error}"))
-            })?;
-            trace_line!("boot.emission-gate");
+            let new = NodeId::new(uuid::Uuid::new_v4().as_u128());
+            if !new.is_lawful() {
+                return Err(refuse(
+                    "the random replacement identity was zero".to_string(),
+                ));
+            }
             let flush = match recovery {
                 None | Some((RecoveryFlush::Diskless, _)) => None,
                 Some((variant, scratch)) => Some(
-                    recovery_flush::execute_on(disk, scratch, *variant, u64::from(pair.new.0))
-                        .map_err(|error| {
-                            trace_line!("boot.refuse.recovery-flush");
-                            refuse(format!("the recovery-boundary flush failed: {error}"))
-                        })?,
+                    recovery_flush::execute_on(
+                        disk,
+                        scratch,
+                        *variant,
+                        (new.0 & u64::MAX as u128) as u64,
+                    )
+                    .map_err(|error| {
+                        trace_line!("boot.refuse.recovery-flush");
+                        refuse(format!("the recovery-boundary flush failed: {error}"))
+                    })?,
                 ),
             };
             if flush.is_some() {
                 trace_line!("boot.recovery-flush");
             }
+            let (session, pair) = crashed
+                .start(new)
+                .map_err(|refusal| refuse(format!("the replacement refused: {refusal:?}")))?;
+            trace_line!("boot.crashed-start");
             Ok(BootDecision {
-                session: None,
-                deferred: Some(crashed),
-                identity: pair.new,
+                session,
+                identity: new,
+                system,
                 vouched: None,
                 pair: Some(pair),
                 flush,
@@ -2277,6 +2238,7 @@ fn open_journal(
 fn node_from_parts(
     members_data: &[u8],
     own_data: &[u8],
+    cluster: u128,
     state_data: &[u8],
     journal_dir: Option<&str>,
     roll_bytes: u32,
@@ -2290,6 +2252,7 @@ fn node_from_parts(
     node_from_sink(
         members_data,
         own_data,
+        cluster,
         state_data,
         journal,
         None,
@@ -2308,6 +2271,7 @@ fn node_from_parts(
 fn node_from_aof(
     members_data: &[u8],
     own_data: &[u8],
+    cluster: u128,
     state_data: &[u8],
     aof_dir: &str,
     flush_interval: Option<Duration>,
@@ -2332,6 +2296,7 @@ fn node_from_aof(
     node_from_sink(
         members_data,
         own_data,
+        cluster,
         state_data,
         sink,
         None,
@@ -2352,6 +2317,7 @@ fn node_from_aof(
 fn node_from_sink(
     members_data: &[u8],
     own_data: &[u8],
+    cluster: u128,
     state_data: &[u8],
     journal: Option<JournalSink>,
     recovery: Option<(RecoveryFlush, PathBuf)>,
@@ -2364,6 +2330,7 @@ fn node_from_sink(
 ) -> Result<Node, i32> {
     let refused_descriptor = || {
         trace_line!("boot.refuse.descriptor");
+        eprintln!("lunet-advisory-lock: the deployment descriptor was refused");
         CONFIG
     };
     let Some(members) = members_data
@@ -2382,13 +2349,20 @@ fn node_from_sink(
     if state.is_empty()
         || members.is_empty()
         || members.len() > MAX_MEMBERS as usize
-        || members
-            .iter()
-            .any(|member| member.name.is_empty() || !provisioned_identity(member.id))
+        || members.iter().any(|member| member.name.is_empty())
     {
         return Err(refused_descriptor());
     }
-    let mut unique_ids = members.iter().map(|member| member.id).collect::<Vec<_>>();
+    let mut unique_transports = members
+        .iter()
+        .map(|member| member.transport)
+        .collect::<Vec<_>>();
+    unique_transports.sort_unstable();
+    unique_transports.dedup();
+    let mut unique_ids = members
+        .iter()
+        .map(|member| member.identity)
+        .collect::<Vec<_>>();
     unique_ids.sort_unstable();
     unique_ids.dedup();
     let mut unique_names = members
@@ -2397,18 +2371,25 @@ fn node_from_sink(
         .collect::<Vec<_>>();
     unique_names.sort();
     unique_names.dedup();
-    if unique_ids.len() != members.len() || unique_names.len() != members.len() {
+    if unique_transports.len() != members.len()
+        || unique_ids.len() != members.len()
+        || unique_names.len() != members.len()
+    {
         return Err(refused_descriptor());
     }
-    let genesis_order: Vec<NodeId> = members
+    let genesis_order: Vec<vrr::configuration::Member> = members
         .iter()
         .filter(|member| !member.joined)
-        .map(|member| NodeId(member.id))
+        .map(|member| vrr::configuration::Member {
+            system: SystemId::new(member.system).expect("the descriptor refuses system zero"),
+            node: NodeId::new(member.identity),
+            weight: vrr::configuration::Weight(1),
+        })
         .collect();
     let Some(own_member) = members.iter().find(|member| member.name == own) else {
         return Err(refused_descriptor());
     };
-    let system = match SystemId::new((own_member.id >> SYSTEM_HALF_SHIFT) as u16) {
+    let system = match SystemId::new(own_member.system) {
         Some(system) => system,
         None => return Err(refused_descriptor()),
     };
@@ -2438,6 +2419,7 @@ fn node_from_sink(
         (None, None) => GateStore::new(
             &state_path,
             Arc::clone(&sink),
+            cluster,
             system.get(),
             Arc::clone(&marker_log),
         ),
@@ -2450,6 +2432,7 @@ fn node_from_sink(
             GateStore::new(
                 &state_path,
                 Arc::clone(&sink),
+                cluster,
                 system.get(),
                 Arc::clone(&marker_log),
             )
@@ -2459,6 +2442,7 @@ fn node_from_sink(
         &*disk,
         store,
         system,
+        NodeId::new(own_member.identity),
         recovery
             .as_ref()
             .map(|(variant, dir)| (variant, dir.as_path())),
@@ -2468,43 +2452,37 @@ fn node_from_sink(
     if not_a_clean_boot {
         state_store.forget();
     }
-    let counter = own_id.crash_counter().map_or(0, CrashCounter::get);
-    let incarnation = u64::from(counter);
     if let Some(outcome) = decision.flush {
         info!(
             ts = log_millis(),
             event = "recovery-flush",
             variant = outcome.variant,
-            bytes = outcome.bytes_written,
+            bytes_written = outcome.bytes_written,
             latency_us = outcome.latency.as_micros() as u64,
-            incarnation,
+            identity = own_id.0,
             "recovery-boundary flush executed"
         );
     }
-    let reincarnate_from = decision.pair.as_ref().map(|pair| pair.old);
+    let reincarnation = decision.pair.map(|pair| (decision.system, Some(pair.old)));
     assert!(
-        own_id.is_lawful()
-            && own_id.system_id() == Some(system)
-            && reincarnate_from.map_or(own_id.0 == own_member.id, |old| own_id
-                == old.next_life().expect("a lawful life has a next")),
-        "the announced identity does not follow the marker pair (system={}, life={counter})",
-        system.get(),
+        own_id.is_lawful(),
+        "the announced identity is a lawful opaque 128-bit value"
     );
-    if incarnation > 1 {
+    if let Some((system, old)) = reincarnation {
         info!(
             ts = log_millis(),
             event = "identity-restart",
-            old = reincarnate_from.map_or(0, |old| old.0),
+            system = system.get(),
+            old = old.map(|old| old.0),
             new = own_id.0,
-            incarnation,
-            "restart: the identity is a later life of the same system"
+            "restart: a fresh identity replaces the previous life"
         );
     }
     info!(
         ts = log_millis(),
         event = "node-provisioned",
         own = own_id.0,
-        incarnation,
+        system = system.get(),
         boot = if own_member.joined {
             "joiner"
         } else {
@@ -2512,12 +2490,9 @@ fn node_from_sink(
         },
         "node provisioned"
     );
-    let known_ids = members
-        .iter()
-        .map(|member| member.id)
-        .collect::<HashSet<_>>();
     let refused_genesis = || {
         trace_line!("boot.refuse.genesis");
+        eprintln!("lunet-advisory-lock: the genesis configuration was refused");
         CONFIG
     };
     let replica = if let Some(pair) = decision.pair {
@@ -2584,6 +2559,7 @@ fn node_from_sink(
         trace_line!("boot.provision");
         Replica::provision(
             own_id,
+            system,
             genesis_order,
             WeightedMajority,
             SegmentedLog::new(),
@@ -2591,12 +2567,39 @@ fn node_from_sink(
             knobs,
         )
     }
-    .map_err(|_| {
+    .map_err(|error| {
         trace_line!("boot.refuse.constructor");
+        eprintln!("lunet-advisory-lock: the replica constructor refused: {error:?}");
         CONFIG
     })?;
+    let mut identity_by_transport: HashMap<u32, NodeId> = members
+        .iter()
+        .map(|member| (member.transport, NodeId::new(member.identity)))
+        .collect();
+    let mut transport_by_identity: HashMap<NodeId, u32> = members
+        .iter()
+        .map(|member| (NodeId::new(member.identity), member.transport))
+        .collect();
+    if let Some(pair) = decision.pair {
+        let transport = own_member.transport;
+        transport_by_identity.insert(pair.old, transport);
+        transport_by_identity.insert(own_id, transport);
+        identity_by_transport.insert(transport, own_id);
+    }
+    let system_by_transport = members
+        .iter()
+        .map(|member| {
+            (
+                member.transport,
+                SystemId::new(member.system).expect("the descriptor refuses system zero"),
+            )
+        })
+        .collect();
     let node = Node {
         replica,
+        system_by_transport,
+        identity_by_transport,
+        transport_by_identity,
         outputs: VecDeque::new(),
         service: Service::default(),
         replies: HashMap::new(),
@@ -2605,8 +2608,7 @@ fn node_from_sink(
         poisoned: false,
         sweep_seq: 0,
         fault_note: None,
-        reincarnate_from,
-        known_ids,
+        reincarnation,
         last_view: None,
         last_leader: None,
         last_config_era: None,
@@ -2617,8 +2619,7 @@ fn node_from_sink(
         clean_boot: decision.vouched.is_some(),
         state_loaded: false,
         commit_hook,
-        session: decision.session,
-        deferred: decision.deferred,
+        session: Some(decision.session),
         stopped: false,
         #[cfg(feature = "flight-recorder")]
         flight: crate::flight::FlightRecorder::open_from_env_on(&disk, own_id.0),
@@ -2665,6 +2666,10 @@ pub unsafe extern "C" fn lunet_lock_node_new(
     members_data: *const u8,
     own_len: usize,
     own_data: *const u8,
+    cluster_w0: u32,
+    cluster_w1: u32,
+    cluster_w2: u32,
+    cluster_w3: u32,
     state_len: usize,
     state_data: *const u8,
     journal_dir_len: usize,
@@ -2705,6 +2710,10 @@ pub unsafe extern "C" fn lunet_lock_node_new(
             node_from_parts(
                 members_data,
                 own_data,
+                (u128::from(cluster_w0) << 96)
+                    | (u128::from(cluster_w1) << 64)
+                    | (u128::from(cluster_w2) << 32)
+                    | u128::from(cluster_w3),
                 state_data,
                 journal_dir,
                 roll_bytes,
@@ -2745,6 +2754,10 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
     members_data: *const u8,
     own_len: usize,
     own_data: *const u8,
+    cluster_w0: u32,
+    cluster_w1: u32,
+    cluster_w2: u32,
+    cluster_w3: u32,
     state_len: usize,
     state_data: *const u8,
     aof_dir_len: usize,
@@ -2789,6 +2802,10 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
             node_from_aof(
                 members_data,
                 own_data,
+                (u128::from(cluster_w0) << 96)
+                    | (u128::from(cluster_w1) << 64)
+                    | (u128::from(cluster_w2) << 32)
+                    | u128::from(cluster_w3),
                 state_data,
                 aof_dir,
                 flush_interval,
@@ -2840,17 +2857,51 @@ pub unsafe extern "C" fn lunet_lock_node_free(node: *mut c_void) {
     }
 }
 
-/// The node's live identity: the descriptor id at incarnation 0, the bumped
-/// high-band id after a dirty restart.
+/// The node's live opaque identity as sixteen bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lunet_lock_node_own_id(node: *mut c_void, out_id: *mut u32) -> i32 {
+pub unsafe extern "C" fn lunet_lock_node_own_id(node: *mut c_void, out_id: *mut u8) -> i32 {
     guarded(|| {
         if node.is_null() || out_id.is_null() {
             return INVALID;
         }
-        let node = unsafe { &mut *node.cast::<Node>() };
-        unsafe { *out_id = node.replica.own().0 };
+        let node = unsafe { &*node.cast::<Node>() };
+        let Some(identity) = node.transport_for_identity(node.own_id()) else {
+            return INVALID;
+        };
+        unsafe { *out_id.cast::<u32>() = identity };
         OK
+    })
+}
+
+/// Bind a joining member's host address before its first datagram.
+/// Takes the identity as sixteen big-endian bytes; emits nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lunet_lock_node_bind_member(
+    node: *mut c_void,
+    transport: u32,
+    system: u16,
+    identity: *const u8,
+) -> i32 {
+    guarded(|| {
+        let Some(node) = (unsafe { node.cast::<Node>().as_mut() }) else {
+            return INVALID;
+        };
+        if identity.is_null() {
+            return INVALID;
+        }
+        let identity = NodeId::new(u128::from_be_bytes(unsafe { *identity.cast::<[u8; 16]>() }));
+        node.bind_member(transport, system, identity)
+    })
+}
+
+/// Drop a departed member's host addressing binding.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lunet_lock_node_unbind_member(node: *mut c_void, transport: u32) -> i32 {
+    guarded(|| {
+        let Some(node) = (unsafe { node.cast::<Node>().as_mut() }) else {
+            return INVALID;
+        };
+        node.unbind_member(transport)
     })
 }
 
@@ -2897,13 +2948,30 @@ pub unsafe extern "C" fn lunet_lock_node_reconfigure(
     node: *mut c_void,
     op: u32,
     member: u32,
+    system: u16,
+    identity: *const u8,
     position: u32,
 ) -> i32 {
     guarded(|| {
         let Some(node) = (unsafe { node.cast::<Node>().as_mut() }) else {
             return INVALID;
         };
-        node.reconfigure(op, member, position)
+        if op == RECONFIGURE_JOIN {
+            if identity.is_null() {
+                return INVALID;
+            }
+            let identity =
+                NodeId::new(u128::from_be_bytes(unsafe { *identity.cast::<[u8; 16]>() }));
+            let bound = node.bind_member(member, system, identity);
+            if bound != OK {
+                return bound;
+            }
+            return node.reconfigure(op, identity, system, position);
+        }
+        let Some(member) = node.identity_for_transport(member) else {
+            return INVALID;
+        };
+        node.reconfigure(op, member, system, position)
     })
 }
 
@@ -2920,6 +2988,9 @@ pub unsafe extern "C" fn lunet_lock_node_receive(
             return INVALID;
         };
         let Ok(data) = (unsafe { bytes(len, data) }) else {
+            return INVALID;
+        };
+        let Some(from) = node.identity_for_transport(from) else {
             return INVALID;
         };
         node.receive(from, data)
@@ -3011,7 +3082,8 @@ pub unsafe extern "C" fn lunet_lock_node_state_status(
 pub unsafe extern "C" fn lunet_lock_node_status(
     node: *mut c_void,
     out_status: *mut u32,
-    out_leader: *mut u32,
+    out_leader: *mut u8,
+    out_leader_known: *mut u32,
     out_era: *mut u32,
     out_view: *mut u32,
 ) -> i32 {
@@ -3019,6 +3091,7 @@ pub unsafe extern "C" fn lunet_lock_node_status(
         if node.is_null()
             || out_status.is_null()
             || out_leader.is_null()
+            || out_leader_known.is_null()
             || out_era.is_null()
             || out_view.is_null()
         {
@@ -3030,26 +3103,37 @@ pub unsafe extern "C" fn lunet_lock_node_status(
             *out_status = snapshot.status;
             *out_era = snapshot.era;
             *out_view = snapshot.view;
-            *out_leader = node.primary_index();
+            let leader = node
+                .primary_index()
+                .and_then(|id| node.transport_for_identity(id));
+            *out_leader_known = u32::from(leader.is_some());
+            *out_leader.cast::<u32>() = leader.unwrap_or(0);
         }
         OK
     })
 }
 
-/// The leader for `(era, view)`; [`LEADER_UNKNOWN`] when unknown.
+/// The leader for `(era, view)` as sixteen bytes; `out_known` is zero
+/// when the ballot has no leader.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lunet_lock_node_leader_for_view(
     node: *mut c_void,
     era: u32,
     view: u32,
-    out_leader: *mut u32,
+    out_leader: *mut u8,
+    out_known: *mut u32,
 ) -> i32 {
     guarded(|| {
-        if node.is_null() || out_leader.is_null() {
+        if node.is_null() || out_leader.is_null() || out_known.is_null() {
             return INVALID;
         }
-        let node = unsafe { &mut *node.cast::<Node>() };
-        unsafe { *out_leader = node.leader_for(era, view) };
+        let node = unsafe { &*node.cast::<Node>() };
+        let leader = node.leader_for(era, view);
+        let transport = leader.and_then(|id| node.transport_for_identity(id));
+        unsafe {
+            *out_known = u32::from(transport.is_some());
+            *out_leader.cast::<u32>() = transport.unwrap_or(0);
+        }
         OK
     })
 }
@@ -3096,7 +3180,7 @@ pub unsafe extern "C" fn lunet_lock_node_fault(
 pub unsafe extern "C" fn lunet_lock_node_next(
     node: *mut c_void,
     out_kind: *mut u32,
-    out_to: *mut u32,
+    out_to: *mut u8,
     out_era: *mut u32,
     out_view: *mut u32,
     out_slot_hi: *mut u32,
@@ -3129,7 +3213,8 @@ pub unsafe extern "C" fn lunet_lock_node_next(
         }
         unsafe {
             *out_kind = output.kind;
-            *out_to = output.to;
+            let to = node.transport_for_identity(output.to).unwrap_or(0);
+            *out_to.cast::<u32>() = to;
             *out_era = output.era;
             *out_view = output.view;
             *out_slot_hi = (output.slot >> 32) as u32;

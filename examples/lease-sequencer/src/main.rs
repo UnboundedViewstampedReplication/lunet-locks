@@ -46,6 +46,8 @@ const DETECTOR: &str = "sloppy-timeout";
 #[derive(Clone, Debug)]
 struct ClusterNode {
     id: u32,
+    identity: u128,
+    system: u16,
     name: String,
     host: String,
     port: u16,
@@ -116,6 +118,8 @@ struct Host {
     listener: TcpListener,
     peers: HashMap<u32, SocketAddr>,
     addr_to_id: HashMap<SocketAddr, u32>,
+    identity_by_transport: HashMap<u32, NodeId>,
+    transport_by_identity: HashMap<NodeId, u32>,
     fingerprint: String,
     own_id: u32,
     heartbeat_ms: u64,
@@ -199,6 +203,18 @@ fn init_tracing(log_path: &str) -> WorkerGuard {
     guard
 }
 
+fn parse_system(value: &str, source: &str) -> u16 {
+    let system = value.parse::<u16>().unwrap_or_else(|_| {
+        eprintln!("lease-sequencer: {source} system identifier must be a nonzero u16");
+        exit(2);
+    });
+    if system == 0 {
+        eprintln!("lease-sequencer: {source} system identifier must be nonzero");
+        exit(2);
+    }
+    system
+}
+
 fn parse_config(path: &str) -> Vec<ClusterNode> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
         eprintln!("lease-sequencer: cannot read cluster descriptor {path}: {e}");
@@ -223,8 +239,56 @@ fn parse_config(path: &str) -> Vec<ClusterNode> {
         let port = value["port"].as_u64().unwrap_or_default() as u16;
         let genesis =
             value["genesis"].as_str() == Some("true") || value["genesis"].as_bool() == Some(true);
+        let system = match &value["system"] {
+            serde_json::Value::Number(number) => {
+                let Some(system) = number
+                    .as_u64()
+                    .and_then(|system| u16::try_from(system).ok())
+                else {
+                    eprintln!("lease-sequencer: descriptor line without a valid system identifier");
+                    exit(2);
+                };
+                parse_system(&system.to_string(), "descriptor")
+            }
+            serde_json::Value::String(system) => parse_system(system, "descriptor"),
+            _ => {
+                eprintln!("lease-sequencer: descriptor line without a system identifier");
+                exit(2);
+            }
+        };
+        let identity = match &value["identity"] {
+            serde_json::Value::Number(number) => {
+                number.as_u64().map(u128::from).unwrap_or_else(|| {
+                    eprintln!("lease-sequencer: descriptor line without a valid identity");
+                    exit(2);
+                })
+            }
+            serde_json::Value::String(text) => {
+                if let Some(hex) = text.strip_prefix("0x") {
+                    u128::from_str_radix(hex, 16).unwrap_or_else(|_| {
+                        eprintln!("lease-sequencer: descriptor line without a valid identity");
+                        exit(2);
+                    })
+                } else {
+                    text.parse::<u128>().unwrap_or_else(|_| {
+                        eprintln!("lease-sequencer: descriptor line without a valid identity");
+                        exit(2);
+                    })
+                }
+            }
+            _ => {
+                eprintln!("lease-sequencer: descriptor line without an identity");
+                exit(2);
+            }
+        };
+        if identity == 0 {
+            eprintln!("lease-sequencer: descriptor line identity must be nonzero (lawful)");
+            exit(2);
+        }
         nodes.push(ClusterNode {
             id,
+            identity,
+            system,
             endpoint: format!("{host}:{port}"),
             genesis,
             host,
@@ -279,14 +343,26 @@ fn boot_nodes(nodes: Vec<ClusterNode>, options: &Options) -> Result<Vec<ClusterN
     if host.is_empty() {
         return Err("lease-sequencer: --join-endpoint host is empty".to_string());
     }
+    if options.system == 0 {
+        return Err(
+            "lease-sequencer: a joining member the descriptor omits names no system \
+             identifier; supply --system N (nonzero) rather than guessing"
+                .to_string(),
+        );
+    }
     let mut nodes = nodes;
     nodes.push(ClusterNode {
         id: options.join_id,
+        // A joining row the descriptor omits carries no independent
+        // identity: the transport id doubles as the identity, the two-field
+        // member grammar's own shape.
+        identity: u128::from(options.join_id),
         endpoint: options.join_endpoint.clone(),
         genesis: false,
         host: host.to_string(),
         name: options.name.clone(),
         port,
+        system: options.system,
     });
     Ok(nodes)
 }
@@ -295,6 +371,8 @@ struct Options {
     name: String,
     config: String,
     client: String,
+    cluster: u128,
+    system: u16,
     state: String,
     log: String,
     aof_dir: String,
@@ -326,6 +404,8 @@ fn parse_options() -> Options {
         name: String::new(),
         config: String::new(),
         client: String::new(),
+        cluster: 0,
+        system: 0,
         state: String::new(),
         log: String::new(),
         aof_dir: String::new(),
@@ -363,6 +443,13 @@ fn parse_options() -> Options {
             "--name" => options.name = value.clone(),
             "--config" => options.config = value.clone(),
             "--client" => options.client = value.clone(),
+            "--cluster" => {
+                options.cluster = value.parse().unwrap_or_else(|_| {
+                    eprintln!("lease-sequencer: --cluster must be a u128");
+                    exit(2);
+                })
+            }
+            "--system" => options.system = parse_system(value, "--system"),
             "--state" => options.state = value.clone(),
             "--log" => options.log = value.clone(),
             "--aof-dir" => options.aof_dir = value.clone(),
@@ -428,7 +515,7 @@ fn parse_options() -> Options {
     {
         eprintln!(
             "usage: lease-sequencer --name NAME --config PATH --client IPv4:PORT \
-         --state PATH --log PATH [--aof-dir PATH] [--aof-flush-ms N] \
+         --state PATH --log PATH [--cluster U128] [--system U16] [--aof-dir PATH] [--aof-flush-ms N] \
          [--aof-retention-mib N] [--telemetry-aof-dir PATH] \
          [--telemetry-rollover-mib N] [--leader-timeout-min-ms N] \
          [--leader-timeout-max-ms N] \
@@ -473,6 +560,25 @@ impl Host {
         info!(ts = millis(), event = "note", text = body);
     }
 
+    /// The leader's transport id, `LEADER_UNKNOWN` when the ballot names no
+    /// leader or the identity is one this host has not bound to a
+    /// transport. The protocol's identities are opaque 128-bit values; the
+    /// host's routing table is the only place they meet transport ids.
+    fn leader_transport(&self, status: &lunet_advisory_lock::NodeStatus) -> u32 {
+        status
+            .leader
+            .and_then(|leader| self.transport_by_identity.get(&leader).copied())
+            .unwrap_or(LEADER_UNKNOWN)
+    }
+
+    fn identity_for_transport(&self, transport: u32) -> Option<NodeId> {
+        self.identity_by_transport.get(&transport).copied()
+    }
+
+    fn transport_for_identity(&self, identity: NodeId) -> Option<u32> {
+        self.transport_by_identity.get(&identity).copied()
+    }
+
     fn suspect(&mut self, now: u64, why: &str) {
         if self.node.voting_weight().is_none_or(|weight| weight == 0) {
             return;
@@ -490,7 +596,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             timedout = record.timedout,
             toggle_ts = record.at_ms,
@@ -551,7 +657,7 @@ impl Host {
                 node = self.own_id,
                 era = status.era,
                 view = status.view,
-                leader = status.leader,
+                leader = self.leader_transport(&status),
                 prev_wait_ms = previous,
                 next_wait_ms = wait,
                 min_ms = min_ms,
@@ -562,7 +668,9 @@ impl Host {
                 "{{\"leader\":{},\"era\":{},\"view\":{},\
                  \"prev_wait_ms\":{previous},\"next_wait_ms\":{wait},\
                  \"min_ms\":{min_ms},\"max_ms\":{max_ms}}}",
-                status.leader, status.era, status.view
+                self.leader_transport(&status),
+                status.era,
+                status.view
             );
             let ns = local_ns();
             self.record_telemetry(Record::telemetry(
@@ -581,13 +689,14 @@ impl Host {
         if status.config_era != status.era {
             return;
         }
-        if status.leader == self.own_id || status.leader == LEADER_UNKNOWN {
+        let leader = self.leader_transport(&status);
+        if leader == self.own_id || leader == LEADER_UNKNOWN {
             return;
         }
-        let Some(&addr) = self.peers.get(&status.leader) else {
+        let Some(&addr) = self.peers.get(&leader) else {
             return;
         };
-        let watched = (status.config_era, status.leader);
+        let watched = (status.config_era, leader);
         if self.leader_timeout.watched() != Some(watched) {
             self.leader_timeout.watch(watched, now, rng.unit());
         }
@@ -607,7 +716,7 @@ impl Host {
             era = status.era,
             view = status.view,
             config_era = status.config_era,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             silence_ms = silence,
             deadline_ms = self.leader_timeout.deadline_ms(),
@@ -636,7 +745,7 @@ impl Host {
         let Some(header) = header.filter(|h| h.tag == transport::COMMIT_TAG) else {
             return;
         };
-        if status.leader != replica {
+        if self.leader_transport(&status) != replica {
             return;
         }
         info!(
@@ -647,7 +756,7 @@ impl Host {
             era = header.era,
             view = header.view,
             slot = header.slot,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             "commit-in"
         );
@@ -703,7 +812,7 @@ impl Host {
     fn heartbeat_op(&mut self, now: u64) {
         let status = self.node.status();
         if status.state != STATE_NORMAL
-            || status.leader != self.own_id
+            || self.leader_transport(&status) != self.own_id
             || status.config_era != status.era
             || now.saturating_sub(self.last_leader_commit_ms) < self.heartbeat_ms
         {
@@ -731,7 +840,7 @@ impl Host {
             node = self.own_id,
             era,
             view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             slot,
             peers,
@@ -745,7 +854,7 @@ impl Host {
              \"state\":\"{}\",\"slot\":{}}}",
             status.era,
             status.view,
-            status.leader,
+            self.leader_transport(status),
             status.state_name(),
             self.frontier_slot,
         );
@@ -767,7 +876,7 @@ impl Host {
             node = node_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             op,
             expiry,
@@ -793,7 +902,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             peer = %addr,
             message_id = %uuid::Uuid::from_bytes(*message_id),
@@ -816,7 +925,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             peer = %addr,
             message_id = %uuid::Uuid::from_bytes(*message_id),
@@ -837,7 +946,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             peer = %addr,
             message_id = %uuid::Uuid::from_bytes(*message_id),
@@ -882,7 +991,7 @@ impl Host {
                     self.frontier_slot = out.slot;
                 }
                 invariant!(
-                    self.peers.contains_key(&out.to),
+                    self.transport_by_identity.contains_key(&out.to),
                     "cannot address replica (to={} kind={} era={} view={} slot={} len={}); \
                      datagram dropped",
                     out.to,
@@ -892,10 +1001,11 @@ impl Host {
                     out.slot,
                     out.bytes.len()
                 );
-                let &addr = self.peers.get(&out.to).unwrap();
+                let transport = self.transport_for_identity(out.to).unwrap();
+                let &addr = self.peers.get(&transport).unwrap();
                 let status = self.node.status();
                 let payload = if status.state == STATE_NORMAL
-                    && status.leader == self.own_id
+                    && self.leader_transport(&status) == self.own_id
                     && transport::vrr_header(&out.bytes)
                         .is_some_and(|h| h.tag == transport::COMMIT_TAG)
                 {
@@ -911,7 +1021,7 @@ impl Host {
                     && let Some(tag) = vrr::wire::Tag::from_u32(header.tag)
                 {
                     self.relay.record(relay::Datagram {
-                        to: out.to,
+                        to: transport,
                         era: header.era,
                         view: header.view,
                         slot: header.slot,
@@ -960,7 +1070,7 @@ impl Host {
                             node = self.own_id,
                             era = status.era,
                             view = status.view,
-                            leader = status.leader,
+                            leader = self.leader_transport(&status),
                             state = status.state_name(),
                             late_acks = self.late_acks,
                             message_id = %uuid::Uuid::from_bytes(out.message_id),
@@ -1027,7 +1137,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             model_era = snapshot.era,
             model_slot = snapshot.slot,
@@ -1059,7 +1169,7 @@ impl Host {
             node = self.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = self.leader_transport(&status),
             state = status.state_name(),
             model_era = snapshot.era,
             model_slot = snapshot.slot,
@@ -1138,9 +1248,10 @@ impl Host {
         self.flush_outputs(now, rng);
         if rc == NOT_LEADER {
             let status = self.node.status();
-            if status.leader != LEADER_UNKNOWN
-                && status.leader != self.own_id
-                && let Some(&addr) = self.peers.get(&status.leader)
+            let leader = self.leader_transport(&status);
+            if leader != LEADER_UNKNOWN
+                && leader != self.own_id
+                && let Some(&addr) = self.peers.get(&leader)
             {
                 self.send_forward_request(addr, &message_id, json);
                 self.driver.pending = Some(Pending {
@@ -1247,7 +1358,7 @@ impl Host {
                         node = self.own_id,
                         era = status.era,
                         view = status.view,
-                        leader = status.leader,
+                        leader = self.leader_transport(&status),
                         state = status.state_name(),
                         op = op.label(),
                         expiry,
@@ -1340,9 +1451,10 @@ impl Host {
         self.flush_outputs(now, rng);
         if rc == NOT_LEADER {
             let status = self.node.status();
-            if status.leader != LEADER_UNKNOWN
-                && status.leader != self.own_id
-                && let Some(&addr) = self.peers.get(&status.leader)
+            let leader = self.leader_transport(&status);
+            if leader != LEADER_UNKNOWN
+                && leader != self.own_id
+                && let Some(&addr) = self.peers.get(&leader)
             {
                 self.send_forward_request(addr, &action.message_id, &action.request);
                 return true;
@@ -1448,9 +1560,15 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         .iter()
         .map(|node| {
             if node.genesis {
-                format!("{}:{}", node.id, node.name)
+                format!(
+                    "{}:{}:{}:{}",
+                    node.id, node.identity, node.system, node.name
+                )
             } else {
-                format!("{}:{}:j", node.id, node.name)
+                format!(
+                    "{}:{}:{}:{}:j",
+                    node.id, node.identity, node.system, node.name
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -1503,6 +1621,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         Node::open_bench(
             &members,
             &options.name,
+            options.cluster,
             journal_dir,
             JOURNAL_ROLL_BYTES,
             &options.bench_store,
@@ -1515,6 +1634,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         Node::open_aof(
             &members,
             &options.name,
+            options.cluster,
             &options.state,
             &options.aof_dir,
             (options.aof_flush_ms > 0).then_some(options.aof_flush_ms),
@@ -1527,6 +1647,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         Node::open(
             &members,
             &options.name,
+            options.cluster,
             &options.state,
             journal_dir,
             JOURNAL_ROLL_BYTES,
@@ -1547,6 +1668,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         Node::open_with_recovery_flush(
             &members,
             &options.name,
+            options.cluster,
             &options.state,
             None,
             0,
@@ -1558,13 +1680,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
             exit(2);
         })
     };
-    let own_id = node.own_id();
-    let incarnation = u64::from(
-        NodeId::from(own_id)
-            .crash_counter()
-            .expect("the announced identity is lawful")
-            .get(),
-    );
+    let own_identity = node.own_id();
 
     let udp_endpoint = own.endpoint.clone();
     let sock = UdpSocket::bind(udp_endpoint.as_str()).unwrap_or_else(|e| {
@@ -1580,6 +1696,8 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
 
     let mut peers: HashMap<u32, SocketAddr> = HashMap::new();
     let mut addr_to_id: HashMap<SocketAddr, u32> = HashMap::new();
+    let mut identity_by_transport: HashMap<u32, NodeId> = HashMap::new();
+    let mut transport_by_identity: HashMap<NodeId, u32> = HashMap::new();
     for descriptor in nodes {
         if let Ok(mut addrs) = descriptor.endpoint.to_socket_addrs()
             && let Some(addr) = addrs.next()
@@ -1587,6 +1705,17 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
             peers.insert(descriptor.id, addr);
             addr_to_id.insert(addr, descriptor.id);
         }
+        // The own row binds the LIVE identity the boot gate announced —
+        // a dirty restart bumps it past the descriptor's genesis value;
+        // every other row binds the descriptor's value until a
+        // reincarnation announcement replaces it.
+        let identity = if descriptor.id == own_desc_id {
+            own_identity
+        } else {
+            NodeId::new(descriptor.identity)
+        };
+        identity_by_transport.insert(descriptor.id, identity);
+        transport_by_identity.insert(identity, descriptor.id);
     }
 
     let rank = nodes
@@ -1652,8 +1781,10 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         listener,
         peers,
         addr_to_id,
+        identity_by_transport,
+        transport_by_identity,
         fingerprint,
-        own_id,
+        own_id: own_desc_id,
         heartbeat_ms: options.heartbeat_ms,
         recovery_ms: options.recovery_ms,
         stagger_ms: rank * 200,
@@ -1663,7 +1794,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         last_gossip: 0,
         last_status_note: 0,
         last_seen_leader: LEADER_UNKNOWN,
-        reincarnated: incarnation > 1,
+        reincarnated: false,
         driver,
         forwarded_from: HashMap::new(),
         late_acks: 0,
@@ -1706,12 +1837,11 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
             node = host.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = host.leader_transport(&status),
             state = status.state_name(),
             name = %options.name,
             descriptor_id = own_desc_id,
-            own = own_id,
-            incarnation,
+            own = own_identity.get(),
             detector = DETECTOR,
             "boot"
         );
@@ -1739,19 +1869,16 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
     }
     {
         let status = host.node.status();
-        let decision = if incarnation > 1 {
-            "restarting"
-        } else if status.state == STATE_RECOVERING {
+        let decision = if status.state == STATE_RECOVERING {
             "recovering"
         } else {
             "joining"
         };
         host.record_state_transition(format!(
             "{{\"event\":\"boot\",\"decision\":\"{decision}\",\"detector\":\"{DETECTOR}\",\
-             \"incarnation\":{incarnation},\
              \"state\":\"{}\",\"leader\":{},\"era\":{},\"view\":{},\"config_era\":{}}}",
             lunet_advisory_lock::replication_state_name(status.state),
-            status.leader,
+            host.leader_transport(&status),
             status.era,
             status.view,
             status.config_era
@@ -1836,15 +1963,16 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
 
 fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
     let status = host.node.status();
-    if status.leader != host.last_seen_leader {
-        host.last_seen_leader = status.leader;
+    let leader = host.leader_transport(&status);
+    if leader != host.last_seen_leader {
+        host.last_seen_leader = leader;
         info!(
             ts = millis(),
             event = "leader",
             node = host.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = host.leader_transport(&status),
             state = status.state_name(),
             frontier_slot = host.frontier_slot,
             "leader"
@@ -1897,7 +2025,7 @@ fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
                 node = host.own_id,
                 era = status.era,
                 view = status.view,
-                leader = status.leader,
+                leader = host.leader_transport(&status),
                 state = status.state_name(),
                 opinion = opinion.name(),
                 relayed,
@@ -1910,7 +2038,7 @@ fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
     } else {
         host.viewchange.disarm();
     }
-    if status.state == STATE_NORMAL && status.leader == host.own_id {
+    if status.state == STATE_NORMAL && leader == host.own_id {
         host.leader_elapsed = 0;
     } else {
         host.leader_elapsed += TICK_MS;
@@ -1928,7 +2056,7 @@ fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
                     node = host.own_id,
                     era = status.era,
                     view = status.view,
-                    leader = status.leader,
+                    leader = host.leader_transport(&status),
                     state = status.state_name(),
                     wait_ms = wait,
                     stagger_ms = host.stagger_ms,
@@ -1944,7 +2072,7 @@ fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
             "{{\"event\":\"state\",\"state\":\"{}\",\"leader\":{},\"era\":{},\"view\":{},\
              \"config_era\":{}}}",
             lunet_advisory_lock::replication_state_name(status.state),
-            status.leader,
+            leader,
             status.era,
             status.view,
             status.config_era
@@ -1971,7 +2099,7 @@ fn timers(host: &mut Host, now: u64, rng: &mut Rng) {
             node = host.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = host.leader_transport(&status),
             state = status.state_name(),
             config_era = status.config_era,
             frontier_slot = host.frontier_slot,
@@ -2032,9 +2160,14 @@ fn pump_udp(host: &mut Host, now: u64, rng: &mut Rng) {
     }
 }
 
+fn incarnation_replaces(old: u128, new: u128) -> bool {
+    let (old, new) = (NodeId::from(old), NodeId::from(new));
+    old.is_lawful() && new.is_lawful() && old != new
+}
+
 fn handle_packet(
     host: &mut Host,
-    mut replica: u32,
+    replica: u32,
     addr: SocketAddr,
     packet: &[u8],
     now: u64,
@@ -2063,13 +2196,20 @@ fn handle_packet(
             host.record_telemetry(Record::wire(local_ns(), payload));
         }
         if let Some((old, new)) = transport::reincarnation_pair(payload)
-            && old == replica
-            && NodeId::from(old).is_lawful()
-            && NodeId::from(old).next_life() == Some(NodeId::from(new))
-            && !host.peers.contains_key(&new)
+            && incarnation_replaces(old, new)
         {
-            host.peers.insert(new, addr);
-            host.addr_to_id.insert(addr, new);
+            // The remap (the host's obligation on the announcement): the
+            // old identity loses the box's transport slot, the new one
+            // takes it, and the reverse table follows so routing and
+            // leader lookup see the replacement identity alone.
+            let (old, new) = (NodeId::from(old), NodeId::from(new));
+            host.transport_by_identity.remove(&old);
+            if let Some(previous) = host.identity_by_transport.insert(replica, new)
+                && previous != new
+            {
+                host.transport_by_identity.remove(&previous);
+            }
+            host.transport_by_identity.insert(new, replica);
             let status = host.node.status();
             info!(
                 ts = millis(),
@@ -2077,18 +2217,29 @@ fn handle_packet(
                 node = host.own_id,
                 era = status.era,
                 view = status.view,
-                leader = status.leader,
+                leader = host.leader_transport(&status),
                 state = status.state_name(),
-                old,
-                new,
+                old = %old,
+                new = %new,
                 "remap"
             );
-            replica = new;
         }
-        if host.node.status().leader == replica {
+        if host.leader_transport(&host.node.status()) == replica {
             host.leader_elapsed = 0;
         }
-        let _ = host.node.receive(replica, payload);
+        let Some(identity) = host.identity_for_transport(replica) else {
+            tracing::warn!(
+                ts = millis(),
+                event = "unbound-transport-dropped",
+                node = host.own_id,
+                transport = replica,
+                len = payload.len(),
+                "datagram from a transport with no bound identity dropped"
+            );
+            host.flush_outputs(now, rng);
+            return;
+        };
+        let _ = host.node.receive(identity, payload);
         host.flush_outputs(now, rng);
         return;
     }
@@ -2108,14 +2259,14 @@ fn handle_packet(
                     node = host.own_id,
                     era = status.era,
                     view = status.view,
-                    leader = status.leader,
+                    leader = host.leader_transport(&status),
                     state = status.state_name(),
                     peer = %addr,
                     message_id = %uuid::Uuid::from_bytes(message_id),
                     bytes = json.len(),
                     "forward-request-in"
                 );
-                if status.state == STATE_NORMAL && status.leader == host.own_id {
+                if status.state == STATE_NORMAL && host.leader_transport(&status) == host.own_id {
                     let deadline = now + 30000;
                     host.forwarded_from.insert(message_id, (addr, deadline));
                     let rc = host.node.request(json);
@@ -2151,7 +2302,7 @@ fn handle_packet(
                     node = host.own_id,
                     era = status.era,
                     view = status.view,
-                    leader = status.leader,
+                    leader = host.leader_transport(&status),
                     state = status.state_name(),
                     peer = %addr,
                     message_id = %uuid::Uuid::from_bytes(message_id),
@@ -2177,7 +2328,7 @@ fn handle_packet(
                         node = host.own_id,
                         era = status.era,
                         view = status.view,
-                        leader = status.leader,
+                        leader = host.leader_transport(&status),
                         state = status.state_name(),
                         late_acks = host.late_acks,
                         message_id = %uuid::Uuid::from_bytes(message_id),
@@ -2197,7 +2348,7 @@ fn handle_packet(
                 node = host.own_id,
                 era = status.era,
                 view = status.view,
-                leader = status.leader,
+                leader = host.leader_transport(&status),
                 state = status.state_name(),
                 peer = %addr,
                 message_id = %uuid::Uuid::from_bytes(message_id),
@@ -2379,7 +2530,7 @@ fn client_reply(host: &mut Host, index: usize, outcome: &str, bytes: &[u8]) {
         node = host.own_id,
         era = status.era,
         view = status.view,
-        leader = status.leader,
+        leader = host.leader_transport(&status),
         state = status.state_name(),
         outcome,
         bytes = bytes.len(),
@@ -2453,7 +2604,7 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
             node = host.own_id,
             era = status.era,
             view = status.view,
-            leader = status.leader,
+            leader = host.leader_transport(&status),
             state = status.state_name(),
             message_id = %uuid::Uuid::from_bytes(message_id),
             bytes = line.len(),
@@ -2469,10 +2620,11 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
             });
             return true;
         }
+        let leader = host.leader_transport(&status);
         if rc == NOT_LEADER
-            && status.leader != LEADER_UNKNOWN
-            && status.leader != host.own_id
-            && let Some(&addr) = host.peers.get(&status.leader)
+            && leader != LEADER_UNKNOWN
+            && leader != host.own_id
+            && let Some(&addr) = host.peers.get(&leader)
         {
             host.send_forward_request(addr, &message_id, line);
             host.conns[index].pending = Some(TcpPending::Lock {
@@ -2504,6 +2656,45 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
         return true;
     };
     let id = id as u32;
+    // The reconfigure's member is the opaque 128-bit identity and the
+    // sysadmin's system identifier, both named by the caller's line —
+    // never guessed from the transport id.
+    let Some(identity) = value["identity"].as_str().and_then(|text| {
+        if let Some(hex) = text.strip_prefix("0x") {
+            u128::from_str_radix(hex, 16).ok()
+        } else {
+            text.parse::<u128>().ok()
+        }
+    }) else {
+        client_reply(
+            host,
+            index,
+            "bad_request",
+            b"{\"error\":\"bad_request\",\"reason\":\"identity is required\"}",
+        );
+        return true;
+    };
+    let Some(system) = value["system"]
+        .as_u64()
+        .and_then(|system| u16::try_from(system).ok())
+    else {
+        client_reply(
+            host,
+            index,
+            "bad_request",
+            b"{\"error\":\"bad_request\",\"reason\":\"system is required\"}",
+        );
+        return true;
+    };
+    if identity == 0 || system == 0 {
+        client_reply(
+            host,
+            index,
+            "bad_request",
+            b"{\"error\":\"bad_request\",\"reason\":\"identity and system must be nonzero\"}",
+        );
+        return true;
+    }
     let status = host.node.status();
     info!(
         ts = millis(),
@@ -2511,18 +2702,20 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
         node = host.own_id,
         era = status.era,
         view = status.view,
-        leader = status.leader,
+        leader = host.leader_transport(&status),
         state = status.state_name(),
         action = %action,
         id,
         bytes = line.len(),
         "client-request"
     );
-    if status.state != STATE_NORMAL || status.leader != host.own_id {
+    if status.state != STATE_NORMAL || host.leader_transport(&status) != host.own_id {
         client_reply(host, index, "not_leader", b"{\"error\":\"not_leader\"}");
         return true;
     }
-    let rc = host.node.reconfigure(op, id, POSITION_APPEND);
+    let rc = host
+        .node
+        .reconfigure(op, NodeId::new(identity), system, POSITION_APPEND);
     let establishing_slot = host.flush_outputs(now, rng);
     if rc != OK {
         let reply = format!("{{\"action\":\"{action}\",\"id\":{id},\"accepted\":false}}");
@@ -2551,12 +2744,22 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
 #[cfg(test)]
 mod voting_minimum_tests {
 
-    use super::{ClusterNode, check_voting_minimum};
+    use super::{ClusterNode, check_voting_minimum, incarnation_replaces};
+
+    #[test]
+    fn reincarnation_requires_two_distinct_lawful_opaque_identities() {
+        assert!(incarnation_replaces(1, 2));
+        assert!(!incarnation_replaces(0, 2));
+        assert!(!incarnation_replaces(1, 0));
+        assert!(!incarnation_replaces(2, 2));
+    }
 
     fn row(id: u32, name: &str, genesis: bool) -> ClusterNode {
         let port = u16::try_from(7000 + id).expect("the test port fits u16");
         ClusterNode {
             id,
+            identity: u128::from(id) + 1,
+            system: 1,
             endpoint: format!("127.0.0.1:{port}"),
             genesis,
             host: "127.0.0.1".to_string(),

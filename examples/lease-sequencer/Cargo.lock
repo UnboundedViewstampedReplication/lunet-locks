@@ -348,7 +348,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
- "uvrr-core",
+ "uvr-core",
 ]
 
 [[package]]
@@ -380,7 +380,7 @@ dependencies = [
  "tbio-core",
  "tracing",
  "uuid",
- "uvrr-core",
+ "uvr-core",
  "windows-sys",
 ]
 
@@ -841,9 +841,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "uvrr-core"
+name = "uvr-core"
 version = "0.16.0"
-source = "git+https://github.com/lua-lunet/uvr-core.git?tag=v0.16.0#b06bff0aa9380f82d4fc955b8dea6500c282a081"
+source = "git+https://github.com/lua-lunet/uvr-core.git?rev=773412bf44db8dfc311e0401bc434f9b3cc878fd#773412bf44db8dfc311e0401bc434f9b3cc878fd"
 dependencies = [
  "serde",
  "serde_json",

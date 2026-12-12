@@ -206,8 +206,8 @@ Every trace capture — crash or no crash — snapshots the run's on-disk
 state. Distributed state is the thing that gets mishandled, so the
 capture copies aside every artifact class the run produced, per node:
 
-- the superblock files (`<state>.superblock`) and the single-file
-  `<incarnation> <state>` markers (`n1.state`, `n1.nonce`);
+- the superblock files (`<state>.superblock`) and the state files they
+  belong to (`n1.state`, `n1.nonce`);
 - the membership sidecars (`<state>.membership`) next to the markers;
 - the flight-recorder tapes (`flight-*.jsonl`, rolled files included);
 - the AOF telemetry trees (`--aof-dir` series, `*.aof` / `ev-*.bin` +
@@ -232,11 +232,14 @@ sees real files). It cross-checks the logs against the markers:
 
 - every `drained and flushed` stop record in a node's logs demands a
   final marker showing flushed (or stopped) at that node's identity:
-  the superblock quorum classification and the single-file marker must
-  agree in state and incarnation. A log claiming a clean flush whose
+  the superblock quorum classification is checked against the
+  configured cluster number and system identifier, and the identity
+  bytes stay opaque. A log claiming a clean flush whose
   marker does not show it is INCONSISTENCY, reported with the log file
-  and line, the record's timestamp, and the copy states (the
-  single-file marker line and the superblock `(state, incarnation)`);
+  and line, the record's timestamp, and the copy states (the marker's
+  lifecycle state and its opaque 128-bit identity);
+- the superblock's host coordinates must match the configured cluster
+  and system; a mismatch refuses classification and is INCONSISTENCY;
 - the reverse holds: a final marker showing flushed/stopped with no
   stop record in any of the node's logs is INCONSISTENCY;
 - the stop path's records are ordered (stop-begin, drain, flushed) and
@@ -252,7 +255,7 @@ INCONSISTENCY or inversion was found, 2 on usage or input errors.
 Earlier stop cycles inside one run directory are not contradicted by a
 final marker a later life rewrote: only the last stop cycle of a node
 is cross-checked against the final marker; a later boot (clean
-continue or crashed bump) after a flushed record supersedes it.
+continue or a freshly minted identity) after a flushed record supersedes it.
 
 Old on-disk state is removed before a new run only after a successful
 snapshot. Every wipe step (`tools/smoke.lua`, the
@@ -266,7 +269,7 @@ snapshot refuses the wipe loudly and leaves the state in place.
 |---|---|
 | `ext/advisory_lock/src/locks.rs` | JSON lock protocol and lock state machine, and the state snapshot |
 | `ext/advisory_lock/src/state.rs` | the state seam: the lock table's eager-flush / lazy-load contract |
-| `ext/advisory_lock/src/ffi.rs` | uvr-core adapter, C ABI, tick clock, incarnation marker, stop schedule |
+| `ext/advisory_lock/src/ffi.rs` | uvr-core adapter, C ABI, tick clock, lifecycle marker, stop schedule |
 | `src/advisory_lock.tl` | Teal wrapper and owned output draining |
 | `src/cluster_config.tl` | JSONL deployment descriptor: parse, encode, genesis succession |
 | `src/admin.tl` | Admin verb decode, ADMIN peer payload, acknowledgments, dedup cache |

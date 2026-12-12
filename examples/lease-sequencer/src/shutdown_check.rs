@@ -14,14 +14,20 @@
 //!   `stop: drained and flushed; the next boot continues...`,
 //!   `stop: drained and the drain proven; ...`), demands a final marker
 //!   showing flushed or stopped at that identity: the superblock quorum
-//!   classification and the single-file projection must agree in state
-//!   and incarnation. A log claiming a clean flush whose copies do not
-//!   show it is INCONSISTENCY, reported with the log file, line, the
-//!   record's timestamp, and the copy states. An earlier stop cycle
-//!   followed by a later life (a boot record after it) is superseded —
-//!   a final marker a later life rewrote cannot contradict it.
+//!   classification is read with the node's own host coordinates —
+//!   cluster 0 and the system identifier the node's boot records name —
+//!   and the identity bytes stay opaque. A log claiming a clean flush
+//!   whose copies do not show it is INCONSISTENCY, reported with the log
+//!   file, line, the record's timestamp, and the copy states. An earlier
+//!   stop cycle followed by a later life (a boot record after it) is
+//!   superseded — a final marker a later life rewrote cannot contradict
+//!   it.
 //! * the reverse: a final marker showing flushed/stopped with no stop
 //!   record anywhere in the node's logs is INCONSISTENCY.
+//! * the superblock's host coordinates are a boot guard: the
+//!   classification uses the node's own recorded system identifier and
+//!   refuses — an INCONSISTENCY finding — when the logs carry none, and
+//!   never guesses one.
 //! * the stop path's records are ordered (stop-begin, drain, flushed)
 //!   and inversions are flagged: records out of sequence within one
 //!   stop cycle, a marker written before the stop began (the marker
@@ -39,7 +45,13 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tbio::marker::{self, Classified, MarkerState};
+use tbio::marker::{self, Classified, MarkerConfig, MarkerState};
+
+/// The example's marker cluster number: the one the nodes' marker stores
+/// write (`--cluster 0`, the default the rig runs). The system identifier
+/// is the other half of the marker's host coordinates; it is read per node
+/// from the node's own boot records, never guessed.
+const CLUSTER: u128 = 0;
 
 /// The check's verdict: every node consistent, or findings exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,22 +195,33 @@ fn marker_word(state: MarkerState) -> &'static str {
     }
 }
 
-/// The single-file projection line: `<system> <crash>
-/// <unflushed|stopped|flushed>` — the identity pair's halves, then the
-/// state word.
-fn parse_single_file(text: &str) -> Option<(u16, u16, &'static str)> {
-    let line = text.trim().lines().next()?;
-    let (system_text, rest) = line.split_once(' ')?;
-    let (crash_text, word) = rest.split_once(' ')?;
-    let system = system_text.parse::<u16>().ok()?;
-    let crash = crash_text.parse::<u16>().ok()?;
-    let word = match word {
-        "flushed" => "flushed",
-        "stopped" => "stopped",
-        "unflushed" => "unflushed",
-        _ => return None,
-    };
-    Some((system, crash, word))
+/// The node's own system identifier, as its boot logs recorded it: the
+/// `node-provisioned` record's `system` field (the descriptor row the
+/// node booted under — the same identifier the marker store wrote).
+/// The latest boot's record wins. `None` when no boot record carries it;
+/// the caller refuses to classify rather than guessing.
+fn provisioned_system(content: &str) -> Option<u16> {
+    content
+        .lines()
+        .rev()
+        .filter(|line| line.contains("\"event\":\"node-provisioned\""))
+        .find_map(|line| {
+            line.split("\"system\":")
+                .nth(1)
+                .and_then(|rest| rest.split([',', '}']).next())
+                .and_then(|digits| digits.trim().parse::<u16>().ok())
+        })
+}
+
+/// The marker's opaque identity, rendered byte-for-byte for diagnostics.
+/// No field of the sixteen bytes names a system or a crash counter.
+fn render_identity(classified: Classified) -> String {
+    classified
+        .identity
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The node identity a file name carries: the leading token before the
@@ -255,38 +278,29 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>, depth: u8) -> Result<(),
 }
 
 /// One durable-state base's marker copies: the superblock's quorum
-/// classification (or its failure), the single-file projection line,
-/// and the marker's write time (the superblock file's mtime; the tar
-/// entry's mtime for archives).
+/// classification (or its failure) and the marker's write time (the
+/// superblock file's mtime; the tar entry's mtime for archives).
 struct MarkerCopy {
     base: PathBuf,
     superblock: Option<PathBuf>,
     classified: Option<Classified>,
     classify_error: Option<i32>,
-    single_file: Option<(u16, u16, &'static str)>,
     mtime_ms: Option<u64>,
 }
 
 impl MarkerCopy {
     fn render(&self, root: &Path) -> String {
-        let mut render = format!(
-            "single-file {}",
-            match self.single_file {
-                Some((system, crash, word)) => format!("\"{system} {crash} {word}\""),
-                None => "absent".to_string(),
-            }
-        );
+        let mut render = String::new();
         if let Some(path) = &self.superblock {
-            render.push_str(&format!(" | superblock {}", display_rel(path, root)));
+            render.push_str(&format!("superblock {}", display_rel(path, root)));
         } else {
-            render.push_str(" | superblock absent");
+            render.push_str("superblock absent");
         }
         if let Some(classified) = self.classified {
             render.push_str(&format!(
-                " classifies {} at identity system={} crash={}",
+                " classifies {} at identity {}",
                 marker_word(classified.state),
-                classified.identity.system_identifier(),
-                classified.identity.crash_counter(),
+                render_identity(classified),
             ));
         }
         render
@@ -474,6 +488,11 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
     let mut logs = evidence.logs.clone();
     logs.sort();
     let mut parsed: Vec<(PathBuf, Vec<StopRecord>)> = Vec::new();
+    // The marker's host coordinates this node booted under: the system
+    // identifier the node's own boot log recorded (`node-provisioned`'s
+    // `system` field — the descriptor row it booted under). The check
+    // classifies with it or refuses; the value is never guessed.
+    let mut system: Option<u16> = None;
     for log in &logs {
         let content = match fs::read_to_string(log) {
             Ok(content) => content,
@@ -485,6 +504,9 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
                 continue;
             }
         };
+        if let Some(found) = provisioned_system(&content) {
+            system = Some(found);
+        }
         parsed.push((log.clone(), parse_stop_records(&content)));
     }
 
@@ -495,22 +517,28 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
         .map(|base| {
             let superblock = PathBuf::from(format!("{}.superblock", base.display()));
             let classified = if superblock.is_file() {
-                marker::classify(&superblock)
+                match system {
+                    Some(system) => {
+                        marker::classify(&superblock, MarkerConfig::new(CLUSTER, system))
+                    }
+                    None => Err(-1),
+                }
             } else {
                 Err(-1)
             };
             MarkerCopy {
                 base: base.clone(),
                 superblock: superblock.is_file().then_some(superblock.clone()),
-                classified: classified.ok(),
-                classify_error: if superblock.is_file() {
+                classified: if system.is_some() {
+                    classified.ok()
+                } else {
+                    None
+                },
+                classify_error: if superblock.is_file() && system.is_some() {
                     classified.err()
                 } else {
                     None
                 },
-                single_file: fs::read_to_string(base)
-                    .ok()
-                    .and_then(|text| parse_single_file(&text)),
                 mtime_ms: fs::metadata(&superblock)
                     .or_else(|_| fs::metadata(base))
                     .and_then(|meta| meta.modified())
@@ -520,6 +548,14 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
             }
         })
         .collect();
+
+    if system.is_none() {
+        findings.push(format!(
+            "INCONSISTENCY [{token}] system-identifier-unavailable: no \
+node-provisioned record in this node's logs names its system identifier; the \
+marker's host coordinates cannot be guessed, so no superblock is classified"
+        ));
+    }
 
     // The node's last stop record across all its logs decides whether
     // the final marker is demanded: only a flushed last record can
@@ -567,38 +603,6 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
         && !has_later_life;
 
     for copy in &marker_copies {
-        // The single-file projection is written only after the
-        // authoritative quorum write succeeded: a flushed/stopped
-        // projection above an unflushed quorum is an inconsistency, and
-        // the two copies must name the same identity.
-        if let (Some((single_system, single_crash, single_word)), Some(classified)) =
-            (copy.single_file, copy.classified)
-        {
-            if (single_word == "flushed" || single_word == "stopped")
-                && classified.state == MarkerState::Unflushed
-            {
-                findings.push(format!(
-                    "INCONSISTENCY [{token}] projection-ahead-of-quorum: \
-the single-file marker \"{single_system} {single_crash} {single_word}\" at {} stands \
-over a superblock that classifies unflushed at identity system={} crash={}",
-                    display_rel(&copy.base, root),
-                    classified.identity.system_identifier(),
-                    classified.identity.crash_counter(),
-                ));
-            }
-            if single_system != classified.identity.system_identifier()
-                || single_crash != classified.identity.crash_counter()
-            {
-                findings.push(format!(
-                    "INCONSISTENCY [{token}] identity-mismatch: the single-file \
-marker names identity system={single_system} crash={single_crash} but the superblock \
-names system={} crash={} for {}",
-                    classified.identity.system_identifier(),
-                    classified.identity.crash_counter(),
-                    display_rel(&copy.base, root),
-                ));
-            }
-        }
         if let Some(code) = copy.classify_error {
             findings.push(format!(
                 "INCONSISTENCY [{token}] unreadable-superblock: {} failed \
@@ -622,11 +626,10 @@ classification (code {code})",
             if !has_flushed {
                 findings.push(format!(
                     "INCONSISTENCY [{token}] marker-without-stop-record: the \
-superblock classifies {} at identity system={} crash={} for {} but no log carries a \
+superblock classifies {} at identity {} for {} but no log carries a \
 drained-and-flushed stop record for this node",
                     marker_word(classified.state),
-                    classified.identity.system_identifier(),
-                    classified.identity.crash_counter(),
+                    render_identity(classified),
                     display_rel(&copy.base, root),
                 ));
             }
@@ -656,20 +659,29 @@ drained-and-flushed stop record for this node",
         for copy in &marker_copies {
             let copies = format!(" copies: {}", copy.render(root));
             match (copy.classified, copy.classify_error) {
-                (None, None) => findings.push(format!(
-                    "INCONSISTENCY [{token}] log-claims-flush-no-superblock: the \
+                (None, None) => findings.push(if copy.superblock.is_some() {
+                    format!(
+                        "INCONSISTENCY [{token}] unclassifiable-superblock: the \
+superblock at {} exists but the node's system identifier is absent from its \
+logs; the check refuses to guess the marker's host coordinates{copies}{}",
+                        display_rel(&copy.base, root),
+                        log_record.as_deref().unwrap_or(""),
+                    )
+                } else {
+                    format!(
+                        "INCONSISTENCY [{token}] log-claims-flush-no-superblock: the \
 stop record below claims a clean flush but no superblock file was found \
 for {}{copies}{}",
-                    display_rel(&copy.base, root),
-                    log_record.as_deref().unwrap_or(""),
-                )),
+                        display_rel(&copy.base, root),
+                        log_record.as_deref().unwrap_or(""),
+                    )
+                }),
                 (Some(classified), _) if classified.state == MarkerState::Unflushed => {
                     findings.push(format!(
                         "INCONSISTENCY [{token}] log-claims-flush-marker-not-flushed: \
 the stop record below claims a clean flush but the superblock classifies \
-unflushed at identity system={} crash={} for {}{copies}{}",
-                        classified.identity.system_identifier(),
-                        classified.identity.crash_counter(),
+unflushed at identity {} for {}{copies}{}",
+                        render_identity(classified),
                         display_rel(&copy.base, root),
                         log_record.as_deref().unwrap_or(""),
                     ));

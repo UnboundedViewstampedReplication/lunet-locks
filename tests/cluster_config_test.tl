@@ -6,23 +6,57 @@ local function fails(f: function(): boolean): boolean
     return not ok
 end
 
+local MAX_IDENTITY = "340282366920938463463374607431768211455"
+
+local function line(
+    id: integer,
+    name: string,
+    port: integer,
+    genesis: boolean,
+    system: integer,
+    identity: string
+): string
+    return '{"id":'
+        .. tostring(id)
+        .. ',"system":'
+        .. tostring(system)
+        .. ',"identity":'
+        .. string.format("%q", identity)
+        .. ',"name":'
+        .. string.format("%q", name)
+        .. ',"host":"127.0.0.1","port":'
+        .. tostring(port)
+        .. ',"genesis":'
+        .. tostring(genesis)
+        .. "}"
+end
+
 tested.test(
-    "cluster_config parses sparse admin-assigned ids and round-trips to JSONL",
+    "cluster_config parses explicit transport/system/identity rows and round-trips JSONL",
     function()
         local text = [[
 # comment lines and blank lines are ignored
 
-{"id":65537,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}
-{"id":458753,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}
 ]]
+            .. line(65537, "n1", 7001, true, 1, MAX_IDENTITY)
+            .. "\n"
+            .. line(
+                458753, "n2", 7002, true, 2, "340282366920938463463374607431768211454"
+            )
         local nodes = cluster_config.parse_jsonl(text)
         local roundtrip = cluster_config.parse_jsonl(cluster_config.encode_jsonl(nodes))
         tested.assert(
             {
-                given = "a sparse, comment-and-blank-line-tolerant JSONL descriptor",
-                should = "parse both nodes with their admin-chosen ids and round-trip losslessly",
-                expected = "65537:n1:7001:true|458753:n2:7002:true",
+                given = "sparse transport ids and explicit 128-bit decimal identities",
+                should = "parse every field and round-trip losslessly",
+                expected = "65537:1:"
+                    .. MAX_IDENTITY
+                    .. ":n1:7001:true|458753:2:340282366920938463463374607431768211454:n2:7002:true",
                 actual = tostring(roundtrip[1].id)
+                    .. ":"
+                    .. tostring(roundtrip[1].system)
+                    .. ":"
+                    .. roundtrip[1].identity
                     .. ":"
                     .. roundtrip[1].name
                     .. ":"
@@ -31,6 +65,10 @@ tested.test(
                     .. tostring(roundtrip[1].genesis)
                     .. "|"
                     .. tostring(roundtrip[2].id)
+                    .. ":"
+                    .. tostring(roundtrip[2].system)
+                    .. ":"
+                    .. roundtrip[2].identity
                     .. ":"
                     .. roundtrip[2].name
                     .. ":"
@@ -46,9 +84,9 @@ tested.test(
     "cluster_config preserves line order: the genesis lines are the explicit succession",
     function()
         local nodes = cluster_config.parse_jsonl(
-            '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
         )
         tested.assert(
             {
@@ -71,8 +109,8 @@ tested.test(
         local duplicate_id = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                        .. '{"id":65537,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                        .. '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
                 )
                 return true
             end
@@ -80,8 +118,8 @@ tested.test(
         local duplicate_name = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                        .. '{"id":131073,"name":"n1","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                        .. '{"id":131073,"system":2,"identity":"170141183460469231731687303715884105728","name":"n1","host":"127.0.0.1","port":7002,"genesis":true}\n'
                 )
                 return true
             end
@@ -89,7 +127,7 @@ tested.test(
         local bad_host = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"name":"n1","host":"localhost","port":7001,"genesis":true}\n'
+                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"localhost","port":7001,"genesis":true}\n'
                 )
                 return true
             end
@@ -109,74 +147,61 @@ tested.test(
 )
 
 tested.test(
-    "cluster_config ids are the provisioned identities: (system half << 16) | 1",
+    "cluster_config validates transport, system and opaque identity independently",
     function()
-        local zero_system_half = fails(
+        local invalid: {boolean} = {}
+        local cases: {string} = {
+            line(0, "n1", 7001, true, 1, "1"),
+            line(1, "n1", 7001, true, 0, "1"),
+            line(1, "n1", 7001, true, 65536, "1"),
+            line(1, "n1", 7001, true, 1, "0"),
+            line(1, "n1", 7001, true, 1, "01"),
+            line(1, "n1", 7001, true, 1, "340282366920938463463374607431768211456"),
+            line(1, "n1", 7001, true, 1, "1.5"),
+            line(1, "n1", 7001, true, 1, "not-a-number"),
+        }
+        for _, text in ipairs(cases) do
+            invalid[#invalid + 1] = fails(
+                function(): boolean cluster_config.parse_jsonl(text); return true end
+            )
+        end
+        local duplicate_identity = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":1,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                    line(1, "n1", 7001, true, 1, MAX_IDENTITY)
+                        .. "\n"
+                        .. line(2, "n2", 7002, true, 2, MAX_IDENTITY)
                 )
                 return true
             end
         )
-        local zero_crash_half = fails(
-            function(): boolean
-                cluster_config.parse_jsonl(
-                    '{"id":65536,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                )
-                return true
-            end
+        local max_transport = cluster_config.parse_jsonl(
+            line(4294967295, "n1", 7001, true, 65535, MAX_IDENTITY)
         )
-        local past_genesis_life = fails(
-            function(): boolean
-                cluster_config.parse_jsonl(
-                    '{"id":131074,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                )
-                return true
-            end
-        )
-        local u32_overflow = fails(
-            function(): boolean
-                cluster_config.parse_jsonl(
-                    '{"id":4294967295,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                )
-                return true
-            end
-        )
-        local negative = fails(
-            function(): boolean
-                cluster_config.parse_jsonl(
-                    '{"id":-1,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                )
-                return true
-            end
-        )
-        local max_allowed = cluster_config.parse_jsonl(
-            '{"id":4294901761,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-        )
-        local min_allowed = cluster_config.parse_jsonl(
-            '{"id":65537,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+        local min_identity = cluster_config.parse_jsonl(
+            line(1, "n1", 7001, true, 1, "1")
         )
         tested.assert(
             {
-                given = "ids that are not the provisioned identity: a zero system half,"
-                    .. " a zero crash half, a crash half past the genesis life, the packing's"
-                    .. " all-ones word, and a negative",
-                should = "reject each and admit both provisioned edges",
-                expected = "true:true:true:true:true:4294901761:65537",
-                actual = tostring(zero_system_half)
-                    .. ":"
-                    .. tostring(zero_crash_half)
-                    .. ":"
-                    .. tostring(past_genesis_life)
-                    .. ":"
-                    .. tostring(u32_overflow)
-                    .. ":"
-                    .. tostring(negative)
-                    .. ":"
-                    .. tostring(max_allowed[1].id)
-                    .. ":"
-                    .. tostring(min_allowed[1].id),
+                given = "invalid transport/system/u128 fields and a duplicate identity",
+                should = "reject each and admit the valid edges",
+                expected = "true:true:true:true:true:true:true:true:true:4294967295:1",
+                actual = table.concat(
+                    {
+                        tostring(invalid[1]),
+                        tostring(invalid[2]),
+                        tostring(invalid[3]),
+                        tostring(invalid[4]),
+                        tostring(invalid[5]),
+                        tostring(invalid[6]),
+                        tostring(invalid[7]),
+                        tostring(invalid[8]),
+                        tostring(duplicate_identity),
+                        tostring(max_transport[1].id),
+                        min_identity[1].identity,
+                    },
+                    ":"
+                ),
             }
         )
     end
@@ -188,7 +213,7 @@ tested.test(
         local missing = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"name":"n1","host":"127.0.0.1","port":7001}\n'
+                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001}\n'
                 )
                 return true
             end
@@ -196,7 +221,7 @@ tested.test(
         local bad_value = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"name":"n1","host":"127.0.0.1","port":7001,"genesis":"yes"}\n'
+                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":"yes"}\n'
                 )
                 return true
             end
@@ -216,10 +241,10 @@ tested.test(
     "genesis_members returns the founding membership in line order and requires a quorum of them",
     function()
         local nodes = cluster_config.parse_jsonl(
-            '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         local genesis = cluster_config.genesis_members(nodes)
         tested.assert(
@@ -238,8 +263,8 @@ tested.test(
                             function(): boolean
                                 cluster_config.genesis_members(
                                     cluster_config.parse_jsonl(
-                                        '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                                            .. '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":false}\n'
+                                        '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                                            .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":false}\n'
                                     )
                                 )
                                 return true
@@ -255,21 +280,21 @@ tested.test(
     "the descriptor superset relation holds for appended joining members and fails otherwise",
     function()
         local incumbents = cluster_config.parse_jsonl(
-            '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
         )
         local grown = cluster_config.parse_jsonl(
-            '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         local reordered = cluster_config.parse_jsonl(
-            '{"id":6553601,"name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":19660801,"name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":13107201,"name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         tested.assert(
             {
@@ -287,24 +312,21 @@ tested.test(
 tested.test(
     "the voting floor refuses a descriptor that would run with fewer than three voting members",
     function()
-        -- A descriptor id is the provisioned identity (system half << 16) | 1:
-        -- a non-zero system half, genesis life 1. Distinct system halves,
-        -- never recycled.
+        -- Transport ids, systems and identities are independent fields.
         local function descriptor(genesis_rows: integer, learner_rows: integer): string
             local lines: {string} = {}
             for index = 1, genesis_rows + learner_rows do
                 local genesis = index <= genesis_rows
                 table.insert(
                     lines,
-                    '{"id":'
-                        .. tostring(65536 * index + 1)
-                        .. ',"name":"n'
-                        .. tostring(index)
-                        .. '","host":"127.0.0.1","port":'
-                        .. tostring(7000 + index)
-                        .. ',"genesis":'
-                        .. tostring(genesis)
-                        .. "}"
+                    line(
+                        65536 * index + 1,
+                        "n" .. tostring(index),
+                        7000 + index,
+                        genesis,
+                        index,
+                        tostring(index)
+                    )
                 )
             end
             return table.concat(lines, "\n")

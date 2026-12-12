@@ -21,12 +21,12 @@ run directory.
 ## The force-fed store
 
 The lock protocol's durable state is the lifecycle marker set (the
-superblock quorum plus the compatibility projection) and the committed-
+superblock quorum) and the committed-
 transition sink. On the bench none of it touches a real disk: the
 adapter's `LifecycleStore` rides a per-node unix socket to the driver,
 which holds each node identity's state in memory and answers every
 boot-read, commit, and drain. The node's on-disk obligations — the
-quorum write, the projection, the forced I/O ordering — are the real
+quorum write, the forced I/O ordering — are the real
 application's path; the bench substitutes the store, not the protocol:
 every call the engine makes still arrives, in the engine's order, and
 the driver enforces that order.
@@ -36,7 +36,7 @@ reply:
 
 | Request | Driver's answer |
 |---|---|
-| `read_copies` | the identity's recorded verdict: none (first life), flushed (clean stop), or the running sentinel (a crash) |
+| `read_copies` | the identity's recorded verdict: none (no record yet), flushed (clean stop), or unflushed (a crash) |
 | `commit` | recorded, then acknowledged |
 | `drain` | recorded, then acknowledged |
 
@@ -44,7 +44,7 @@ The driver is not a passive file: it knows what the scenario signalled
 and holds a discipline automaton per node identity. A boot-read is
 answered with the flushed state only when the driver saw that identity's
 ordered `Stopping` → drain → `Stopped` sequence; after a kill it is
-answered with the sentinel. A store call that arrives unsignalled or out
+answered with the unflushed verdict. A store call that arrives unsignalled or out
 of order — a commit from a node nobody asked to stop, a boot-read from
 an identity that should be mid-life, a missing `Stopped` commit on a
 clean stop — is a hard harness failure: the run stops and reports the
@@ -63,14 +63,14 @@ plus the existing TCP admin verbs:
   the same identity. The transport survives; the adapter does not.
 - **SIGUSR2 — the dirty cycle, in-process.** The node drops the adapter
   without the stop path — no marker round — and boots again: the
-  boot-read is answered with the running sentinel, the classification is
-  crashed, and the node reincarnates under the marker's next life.
+  boot-read is answered with the unflushed verdict, the classification is
+  crashed, and the node reincarnates under a freshly minted identity.
 - **SIGTERM — the clean swap.** The same clean stop path, then the
   process exits; the driver spawns the replacement, whose boot-read is
   answered from the driver's memory — the state outlives the process
   because the driver holds it.
 - **SIGKILL — the crash.** No stop path; the driver spawns the
-  replacement, which reincarnates off the sentinel.
+  replacement, which reincarnates off the unflushed verdict.
 
 Leader death is driven as an unannounced kill (leader-timeout-driven
 takeover — the baseline).
@@ -114,7 +114,7 @@ A bench run is a fixed ladder with the client load always on:
 2. **Clean swap** — a non-leader is SIGTERMed and respawned; it resumes
    under the same identity.
 3. **Crash swap** — a non-leader is SIGKILLed and respawned; it
-   reincarnates bumped.
+   reincarnates under a fresh identity.
 4. **Leader crash** — the leader is SIGKILLed; the leader timeout drives
    the takeover; the replacement reincarnates.
 5. **Dirty cycle** — a node takes a SIGUSR2 cycle mid-load.

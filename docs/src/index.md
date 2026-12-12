@@ -14,12 +14,22 @@ has one UDP peer endpoint and one TCP client endpoint:
 ```console
 lunet-run build/server.lua \
   --node n1 --client 127.0.0.1:8001 --state /var/lib/lunet-lock/n1.state \
-  --cluster /var/lib/lunet-lock/cluster.jsonl
+  --cluster 0 --descriptor /var/lib/lunet-lock/cluster.jsonl
 ```
 
-The descriptor is one JSON object per line, `{"id":101,"name":"n1","host":
+The mandatory numeric `--cluster N` selects the deployment's environment:
+it is written into the marker when the state file is first created and
+checked against the record on every boot, so a state file from another
+environment is never adopted. The descriptor is one JSON object per line,
+`{"id":101,"system":1,"identity":"...","name":"n1","host":
 "127.0.0.1","port":7001,"genesis":true}`. Each entry's `id` is that
-replica's live `NodeId`: admin-assigned, sparse, and never recycled. The
+replica's transport/address id: admin-assigned, sparse, and never
+recycled — a stable u32 that names the addressing row, never the
+protocol identity. The non-zero `system` is the
+sysadmin-assigned system identifier checked against the marker on every
+boot; the `identity` is the genesis life's non-zero 128-bit protocol
+identity as a decimal string, carried identically by every replica's
+descriptor. The
 `genesis` lines, in line order, are the deployment's founding membership
 and the genesis succession sequence; the first genesis line's member is the
 genesis primary. At least three genesis members are required, member names

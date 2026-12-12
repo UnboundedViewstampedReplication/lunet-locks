@@ -16,16 +16,21 @@ local function scratch_state(name: string): string
     return path
 end
 
--- A three-member deployment descriptor: distinct provisioned
--- identities (the system half in the high sixteen bits, counter 1), the
--- genesis succession order.
+-- Three transport rows with distinct systems and opaque 128-bit identities.
 local function members(): {cluster_config.ClusterNode}
     local nodes: {cluster_config.ClusterNode} = {}
+    local identities = {
+        "340282366920938463463374607431768211455",
+        "170141183460469231731687303715884105728",
+        "1",
+    }
     for index = 1, 3 do
         table.insert(
             nodes,
             {
-                id = index * 65536 + 1,
+                id = index,
+                system = index,
+                identity = identities[index],
                 name = ({"a", "b", "c"})[index] as string,
                 host = "127.0.0.1",
                 port = 27200 + index,
@@ -81,7 +86,9 @@ tested.test(
 tested.test(
     "the state tick and the per-stream counters ride the FFI",
     function()
-        local node = advisory_lock.new(members(), "a", scratch_state("tick"), "", 0)
+        local node = advisory_lock.new(
+            members(), "a", "0", scratch_state("tick"), "", 0
+        )
         local ok, outcome = node:state_tick()
         tested.assert(
             {

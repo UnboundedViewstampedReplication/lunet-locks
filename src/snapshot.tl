@@ -11,10 +11,10 @@
 --   path; nothing here bypasses a gate.
 -- - The wire payloads are strict, fixed-shape, big-endian, and small. A
 --   payload that does not decode exactly is dropped, never partially
---   applied. The response carries era, slot, members {id, weight,
---   endpoint} and nothing else; the deployment fingerprint rides the peer
---   envelope (a foreign fingerprint drops without ceremony at the
---   receive boundary, not here).
+--   applied. The response carries era, slot, members {id, system,
+--   identity, weight, endpoint} and nothing else; the deployment
+--   fingerprint rides the peer envelope (a foreign fingerprint drops
+--   without ceremony at the receive boundary, not here).
 -- - `era` is the host membership model's configuration generation: a
 --   monotone counter that starts at 0 over the deployment descriptor and
 --   advances exactly once per reconfiguration commit the node itself
@@ -38,6 +38,8 @@
 
 local record SnapshotMember
     id: integer
+    system: integer
+    identity: string
     weight: integer
     endpoint: string
 end
@@ -85,8 +87,18 @@ local function parse_u16(bytes: string): integer
     return ((bytes:byte(1) or 0) * 256 + (bytes:byte(2) or 0)) as integer
 end
 
-local function valid_member(id: integer, weight: integer, endpoint: string): boolean
-    if id < 0 or id > MAX_U32 or weight < 0 or weight > MAX_U32 then
+local function valid_member(
+    id: integer, system: integer, identity: string, weight: integer, endpoint: string
+): boolean
+    if
+        id < 1
+        or id > MAX_U32
+        or system < 1
+        or system > MAX_U16
+        or not cluster_config.identity_valid(identity)
+        or weight < 0
+        or weight > MAX_U32
+    then
         return false
     end
     local ok = pcall(function() config.endpoint(endpoint) end)
@@ -131,10 +143,20 @@ local function encode_response(snap: Snapshot): string
         .. u16_bytes(#snap.members)
     for _, member in ipairs(snap.members) do
         assert(
-            valid_member(member.id, member.weight, member.endpoint),
+            valid_member(
+                member.id,
+                member.system,
+                member.identity,
+                member.weight,
+                member.endpoint
+            ),
             "snapshot: invalid member "
                 .. tostring(member.id)
-                .. " (weight "
+                .. " (system "
+                .. tostring(member.system)
+                .. ", identity "
+                .. member.identity
+                .. ", weight "
                 .. tostring(member.weight)
                 .. ", endpoint "
                 .. member.endpoint
@@ -143,6 +165,8 @@ local function encode_response(snap: Snapshot): string
         assert(#member.endpoint <= MAX_U16, "snapshot: endpoint too long")
         encoded = encoded
             .. u32_bytes(member.id)
+            .. u16_bytes(member.system)
+            .. cluster_config.identity_bytes(member.identity)
             .. u32_bytes(member.weight)
             .. u16_bytes(#member.endpoint)
             .. member.endpoint
@@ -167,22 +191,38 @@ local function decode_response(payload: string): (boolean, Snapshot)
     local cursor = 16
     local previous = -1
     for _ = 1, count do
-        if #payload < cursor + 9 then
+        if #payload < cursor + 4 + 2 + 16 + 4 + 2 then
             return false, nothing
         end
         local id = parse_u32(payload:sub(cursor, cursor + 3))
-        local weight = parse_u32(payload:sub(cursor + 4, cursor + 7))
-        local endpoint_len = parse_u16(payload:sub(cursor + 8, cursor + 9))
-        if #payload < cursor + 9 + endpoint_len then
+        local system = parse_u16(payload:sub(cursor + 4, cursor + 5))
+        local identity = cluster_config.identity_text(
+            payload:sub(cursor + 6, cursor + 21)
+        )
+        local weight = parse_u32(payload:sub(cursor + 22, cursor + 25))
+        local endpoint_len = parse_u16(payload:sub(cursor + 26, cursor + 27))
+        local endpoint_start = cursor + 28
+        if #payload < endpoint_start - 1 + endpoint_len then
             return false, nothing
         end
-        local endpoint = payload:sub(cursor + 10, cursor + 9 + endpoint_len)
-        cursor = cursor + 10 + endpoint_len
-        if id <= previous or not valid_member(id, weight, endpoint) then
+        local endpoint = payload:sub(endpoint_start, endpoint_start - 1 + endpoint_len)
+        cursor = endpoint_start + endpoint_len
+        if
+            id <= previous or not valid_member(id, system, identity, weight, endpoint)
+        then
             return false, nothing
         end
         previous = id
-        table.insert(members, {id = id, weight = weight, endpoint = endpoint})
+        table.insert(
+            members,
+            {
+                id = id,
+                system = system,
+                identity = identity,
+                weight = weight,
+                endpoint = endpoint,
+            }
+        )
     end
     if cursor ~= #payload + 1 then
         return false, nothing
@@ -212,6 +252,8 @@ local function agreeing(a: Snapshot, b: Snapshot): boolean
         if
             other == nil
             or member.id ~= other.id
+            or member.system ~= other.system
+            or member.identity ~= other.identity
             or member.weight ~= other.weight
             or member.endpoint ~= other.endpoint
         then
@@ -266,6 +308,8 @@ local function descriptor_model(nodes: {cluster_config.ClusterNode}): Snapshot
                 members,
                 {
                     id = node.id,
+                    system = node.system,
+                    identity = node.identity,
                     weight = 1,
                     endpoint = node.host .. ":" .. tostring(node.port),
                 }
@@ -277,15 +321,6 @@ local function descriptor_model(nodes: {cluster_config.ClusterNode}): Snapshot
         function(a: SnapshotMember, b: SnapshotMember): boolean return a.id < b.id end
     )
     return {era = 1, slot = 0, members = members}
-end
-
-local function endpoint_of(members: {SnapshotMember}, id: integer): string
-    for _, member in ipairs(members) do
-        if member.id == id then
-            return member.endpoint
-        end
-    end
-    return ""
 end
 
 local function sorted(members: {SnapshotMember}): {SnapshotMember}
@@ -350,7 +385,12 @@ local function crosses_the_floor(
 end
 
 local function apply_change(
-    members: {SnapshotMember}, action: string, id: integer, endpoint: string
+    members: {SnapshotMember},
+    action: string,
+    id: integer,
+    system: integer,
+    identity: string,
+    endpoint: string
 ): (boolean, {SnapshotMember})
     if crosses_the_floor(members, action, id) then
         return false, members
@@ -365,25 +405,60 @@ local function apply_change(
         end
     end
     if action == "join" then
-        if exists or not valid_member(id, 0, endpoint) then
+        if exists or not valid_member(id, system, identity, 0, endpoint) then
             return false, members
         end
-        table.insert(updated, {id = id, weight = 0, endpoint = endpoint})
+        table.insert(
+            updated,
+            {
+                id = id,
+                system = system,
+                identity = identity,
+                weight = 0,
+                endpoint = endpoint,
+            }
+        )
         return true, sorted(updated)
     elseif action == "increment" then
         if not exists then
             return false, members
         end
+        local existing = members[1]
+        for _, member in ipairs(members) do
+            if member.id == id then
+                existing = member
+            end
+        end
         table.insert(
-            updated, {id = id, weight = 1, endpoint = endpoint_of(members, id)}
+            updated,
+            {
+                id = id,
+                system = existing.system,
+                identity = existing.identity,
+                weight = 1,
+                endpoint = existing.endpoint,
+            }
         )
         return true, sorted(updated)
     elseif action == "decrement" then
         if not exists then
             return false, members
         end
+        local existing = members[1]
+        for _, member in ipairs(members) do
+            if member.id == id then
+                existing = member
+            end
+        end
         table.insert(
-            updated, {id = id, weight = 0, endpoint = endpoint_of(members, id)}
+            updated,
+            {
+                id = id,
+                system = existing.system,
+                identity = existing.identity,
+                weight = 0,
+                endpoint = existing.endpoint,
+            }
         )
         return true, sorted(updated)
     elseif action == "leave" then
@@ -397,11 +472,11 @@ local function apply_change(
 end
 
 -- The membership sidecar next to the incarnation marker: line 1 is the
--- header `{"format":"membership-sidecar/v1","era":N,"slot":N}`, then one
--- line per member `{"id":N,"weight":N,"endpoint":"host:port"}` in the
--- canonical ascending-id order. Written atomically (temporary file,
--- rename); read back strictly at boot, and a sidecar that does not parse
--- is ignored entirely -- the node falls back to its descriptor and
+-- header `{"format":"membership-sidecar/v2","era":N,"slot":N}`, then one
+-- line per member `{"id":N,"system":N,"identity":"N","weight":N,"endpoint":"host:port"}`
+-- in canonical ascending-transport order. Written atomically (temporary
+-- file, rename); read back strictly at boot, and a sidecar that does not
+-- parse is ignored entirely -- the node falls back to its descriptor and
 -- re-learns through discovery.
 local function encode_sidecar(snap: Snapshot): string
     assert(
@@ -411,15 +486,17 @@ local function encode_sidecar(snap: Snapshot): string
     assert(canonical(snap.members), "snapshot: members must ascend by id")
     local lines: {string} = {
         string.format(
-            '{"format":"membership-sidecar/v1","era":%d,"slot":%d}', snap.era, snap.slot
+            '{"format":"membership-sidecar/v2","era":%d,"slot":%d}', snap.era, snap.slot
         ),
     }
     for _, member in ipairs(snap.members) do
         table.insert(
             lines,
             string.format(
-                '{"id":%d,"weight":%d,"endpoint":%s}',
+                '{"id":%d,"system":%d,"identity":%s,"weight":%d,"endpoint":%s}',
                 member.id,
+                member.system,
+                string.format("%q", member.identity),
                 member.weight,
                 string.format("%q", member.endpoint)
             )
@@ -430,21 +507,34 @@ end
 
 local function parse_sidecar_member(line: string, line_no: integer): SnapshotMember
     local id_text = line:match('"id"%s*:%s*(%d+)')
+    local system_text = line:match('"system"%s*:%s*(%d+)')
+    local identity_text = line:match('"identity"%s*:%s*"([^"]*)"')
     local weight_text = line:match('"weight"%s*:%s*(%d+)')
     local endpoint_text = line:match('"endpoint"%s*:%s*"([^"]*)"')
     assert(
-        id_text ~= nil and weight_text ~= nil and endpoint_text ~= nil,
+        id_text ~= nil
+            and system_text ~= nil
+            and identity_text ~= nil
+            and weight_text ~= nil
+            and endpoint_text ~= nil,
         "snapshot: sidecar line "
             .. tostring(line_no)
-            .. ' must be {"id":N,"weight":N,"endpoint":"host:port"}'
+            .. ' must be {"id":N,"system":N,"identity":"N","weight":N,"endpoint":"host:port"}'
     )
     local id = tonumber(id_text) as integer
+    local system = tonumber(system_text) as integer
     local weight = tonumber(weight_text) as integer
     assert(
-        valid_member(id, weight, endpoint_text),
+        valid_member(id, system, identity_text, weight, endpoint_text),
         "snapshot: sidecar line " .. tostring(line_no) .. " carries an invalid member"
     )
-    return {id = id, weight = weight, endpoint = endpoint_text}
+    return {
+        id = id,
+        system = system,
+        identity = identity_text,
+        weight = weight,
+        endpoint = endpoint_text,
+    }
 end
 
 local function decode_sidecar(text: string): (boolean, Snapshot)
@@ -462,7 +552,7 @@ local function decode_sidecar(text: string): (boolean, Snapshot)
     local format = lines[1]:match('"format"%s*:%s*"([^"]*)"')
     local era_text = lines[1]:match('"era"%s*:%s*(%d+)')
     local slot_text = lines[1]:match('"slot"%s*:%s*(%d+)')
-    if format ~= "membership-sidecar/v1" or era_text == nil or slot_text == nil then
+    if format ~= "membership-sidecar/v2" or era_text == nil or slot_text == nil then
         return false, nothing
     end
     local era = tonumber(era_text) as integer

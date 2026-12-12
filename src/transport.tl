@@ -125,74 +125,56 @@ local function valid_not_leader(
     return expected_source >= 0 and actual_source == expected_source
 end
 
--- The `Reincarnation` announcement's header tag and body discriminant:
--- the discriminant mirrors the tag and is written before the body fields.
+-- The `Reincarnate` announcement's header tag and body discriminant: the
+-- discriminant mirrors the tag and is written before the body fields.
 local REINCARNATION_TAG = 13
 
--- The exact frame the core packs for `Reincarnation(old, new)`: a
--- 20-byte big-endian header (tag, era, view, slot) + a 1-byte body
--- discriminant + `old` u32 + `new` u32 + `committed` u64 + `prepared`
--- u64 — 45 bytes. Refused by shape: a wrong tag, a wrong discriminant, a
--- truncation, and an over-length datagram are all not announcements.
-local REINCARNATION_BYTES = 45
+-- The core's exact frame: a 20-byte big-endian (tag, era, view, slot)
+-- header, a 1-byte body discriminant (= tag), a u16 system, a one-byte
+-- present flag (0 = no old identity, 1 = present), an optional
+-- sixteen-byte opaque identity, a sixteen-byte new identity, and u64
+-- committed/prepared slots. Transport ids never appear. The lengths are
+-- pinned by the core's own round-trip test: 56 bytes without the old
+-- identity, 72 with it.
+local REINCARNATION_BYTES = 56
+local REINCARNATION_WITH_OLD_BYTES = 72
 
--- A lawful identity: the packed pair (system half, crash counter half),
--- both halves non-zero — the identity law's packing, mirrored here
--- (uvr-core `ids.rs`): MSB system, LSB crash counter.
-local function is_lawful(id: integer): boolean
-    return id >= 1 and id <= MAX_U32 and math.floor(id / 65536) >= 1 and id % 65536 ~= 0
+-- A lawful old identity is a non-zero opaque u128 decimal string.
+local function identity_lawful(identity: string): boolean
+    return identity:match("^[1-9][0-9]*$") ~= nil
 end
 
--- The (old, new) identity pair inside a `Reincarnation` announcement:
--- the first return is true only for the exact frame the core packs, and
--- the pair names the announced transition. The pair alone arms nothing:
--- whether it re-addresses the source socket is the remap's decision.
-local function reincarnation_pair(payload: string): (boolean, integer, integer)
-    if #payload ~= REINCARNATION_BYTES then
-        return false, 0, 0
+-- The `{system, old}` fields inside a `Reincarnate` announcement. The
+-- system keys reincarnation; `old` is opaque and has no transport id to
+-- remap. Source attribution stays with the descriptor's endpoint row.
+local function reincarnation(payload: string): (boolean, integer, string)
+    if #payload ~= REINCARNATION_BYTES and #payload ~= REINCARNATION_WITH_OLD_BYTES then
+        return false, 0, ""
     end
     if parse_u32(payload:sub(1, 4)) ~= REINCARNATION_TAG then
-        return false, 0, 0
+        return false, 0, ""
     end
     if payload:byte(21) ~= REINCARNATION_TAG then
-        return false, 0, 0
+        return false, 0, ""
     end
-    return true, parse_u32(payload:sub(22, 25)), parse_u32(payload:sub(26, 29))
-end
-
--- The reincarnation remap over the live addressing tables (the restarted
--- replica's entry ticket): the row for the new identity is ADDED at the
--- source endpoint and the source socket is attributed to the new identity
--- from here on; the OLD id's row STAYS. The old identity is still named
--- by the serving configuration every peer's core folded — its send
--- targets the same socket the new identity binds, and dropping the row
--- would turn every pre-eviction send into an unaddressable replica. The
--- row leaves only with the identity it names: the reincarnation forced
--- steps evict the old identity from the serving configuration, and after
--- that eviction the core addresses nothing to it. Applied exactly once
--- per (old, new) pair: a second announcement of the same pair is a
--- no-op, and an id that already has a row is refused. The remap law:
--- both ids are lawful identities and `new` is `old`'s next life (same
--- system half, crash counter + 1) — the core's `NodeId::next_life`,
--- mirrored in arithmetic.
-local function apply_reincarnation_remap(
-    endpoint_by_id: {integer: string},
-    id_by_endpoint: {string: integer},
-    source_endpoint: string,
-    old: integer,
-    new: integer
-): boolean
-    if
-        new ~= old + 1
-        or not is_lawful(old)
-        or not is_lawful(new)
-        or endpoint_by_id[new] ~= nil
-    then
-        return false
+    local system = ((payload:byte(22) or 0) * 256 + (payload:byte(23) or 0)) as integer
+    if system < 1 or system > 65535 then
+        return false, 0, ""
     end
-    endpoint_by_id[new] = source_endpoint
-    id_by_endpoint[source_endpoint] = new
-    return true
+    local old = ""
+    if #payload == REINCARNATION_WITH_OLD_BYTES then
+        if payload:byte(24) ~= 0 and payload:byte(24) ~= 1 then
+            return false, 0, ""
+        end
+        old = payload:byte(24) == 1
+            and cluster_config.identity_text(payload:sub(25, 40)) or ""
+        if not identity_lawful(old) then
+            return false, 0, ""
+        end
+    elseif payload:byte(24) ~= 0 then
+        return false, 0, ""
+    end
+    return true, system, old
 end
 
 -- The one-outstanding refusal's name, spelled once in the tree. A client
@@ -282,8 +264,7 @@ return {
     encode_not_leader = encode_not_leader,
     decode_not_leader = decode_not_leader,
     valid_not_leader = valid_not_leader,
-    reincarnation_pair = reincarnation_pair,
-    apply_reincarnation_remap = apply_reincarnation_remap,
+    reincarnation = reincarnation,
     message_id_text = message_id_text,
     one_outstanding = one_outstanding,
     encode_outstanding_refusal = encode_outstanding_refusal,

@@ -250,13 +250,13 @@ impl LifecycleStore for SeamFence {
             let (identity, word) = line
                 .split_once(' ')
                 .ok_or_else(|| io::Error::other("the fence's marker line has no marker"))?;
-            let identity = identity.parse::<u32>().map_err(|error| {
+            let identity = identity.parse::<u128>().map_err(|error| {
                 io::Error::other(format!("the fence's identity refused: {error}"))
             })?;
             let marker = marker_from_word(word)
                 .ok_or_else(|| io::Error::other(format!("the fence's marker word '{word}'")))?;
             copies[slot] = CopyState {
-                identity: vrr::ids::NodeId(identity),
+                identity: vrr::ids::NodeId::new(identity),
                 marker,
             };
         }
@@ -320,13 +320,14 @@ impl LifecycleStore for SeamFence {
 
 struct Cluster {
     nodes: Vec<Node>,
-    ids: [u32; 3],
-    replies: Vec<(u32, Vec<u8>)>,
+    ids: [vrr::ids::NodeId; 3],
+    replies: Vec<(vrr::ids::NodeId, Vec<u8>)>,
 }
 
 impl Cluster {
     fn pump(&mut self) {
-        let mut inboxes: [Vec<(u32, Vec<u8>)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut inboxes: [Vec<(vrr::ids::NodeId, Vec<u8>)>; 3] =
+            [Vec::new(), Vec::new(), Vec::new()];
         for (index, node) in self.nodes.iter_mut().enumerate() {
             while let Some(out) = node.next_output() {
                 if out.kind == OUTPUT_SEND {
@@ -340,7 +341,7 @@ impl Cluster {
         }
         for (index, node) in self.nodes.iter_mut().enumerate() {
             for (from, bytes) in inboxes[index].drain(..) {
-                node.receive(from, &bytes);
+                node.receive(vrr::ids::NodeId::new(u128::from(from)), &bytes);
             }
             let _ = node.idle();
         }
@@ -378,12 +379,14 @@ fn reply_message_id(reply: &Response) -> Uuid {
 }
 
 fn members() -> String {
-    [1u32, 2, 3]
+    [1u16, 2, 3]
         .iter()
         .map(|system| {
             format!(
-                "{}:{}\0",
-                (*system << 16) | 1,
+                "{}:{}:{}:{}\0",
+                *system,
+                0x0011_2233_4455_6677_8899_aabb_ccdd_ee00u128 + u128::from(*system),
+                system,
                 (b'a' + (*system - 1) as u8) as char
             )
         })
@@ -392,8 +395,8 @@ fn members() -> String {
         .to_string()
 }
 
-fn member_id(system: u32) -> u32 {
-    (system << 16) | 1
+fn member_id(system: u32) -> vrr::ids::NodeId {
+    vrr::ids::NodeId::new(0x0011_2233_4455_6677_8899_aabb_ccdd_ee00u128 + u128::from(system))
 }
 
 fn set_request(message_id: Uuid, client_id: u64, request_num: u64, lock_id: u64) -> Vec<u8> {
@@ -472,6 +475,7 @@ fn first_life(dir: &Path, seams: &Seams) -> Cluster {
     let a = Node::open_with_seams(
         &members(),
         "a",
+        0,
         seams.state_path.to_str().expect("the path is UTF-8"),
         None,
         0,
@@ -485,6 +489,7 @@ fn first_life(dir: &Path, seams: &Seams) -> Cluster {
     let b = Node::open(
         &members(),
         "b",
+        0,
         dir.join("node-b.marker")
             .to_str()
             .expect("the path is UTF-8"),
@@ -496,6 +501,7 @@ fn first_life(dir: &Path, seams: &Seams) -> Cluster {
     let c = Node::open(
         &members(),
         "c",
+        0,
         dir.join("node-c.marker")
             .to_str()
             .expect("the path is UTF-8"),
@@ -508,7 +514,7 @@ fn first_life(dir: &Path, seams: &Seams) -> Cluster {
     assert_eq!(
         (
             tape.contains(&"boot.first"),
-            tape.contains(&"boot.first-latch"),
+            tape.contains(&"boot.first-start"),
             tape.contains(&"boot.provision"),
         ),
         (true, true, true),
@@ -525,7 +531,7 @@ fn drive_request(cluster: &mut Cluster, json: &[u8], message_id: &Uuid) -> Vec<u
     cluster.drive_until(
         |cluster| {
             let status = cluster.nodes[0].status();
-            status.state == 0 && status.leader == member_id(1)
+            status.state == 0 && status.leader == Some(member_id(1))
         },
         100,
     );
@@ -575,8 +581,8 @@ fn a_node_mounts_all_four_seams_through_the_public_door() {
     // the trait's commit — before the test drove anything.
     assert_eq!(
         seams.fence.tape(),
-        vec!["read none".to_string(), "commit joining@65537".to_string(),],
-        "the first life's boot read and latched through the mounted fence"
+        vec!["read none".to_string()],
+        "the first life's boot only read through the mounted fence"
     );
 
     // A client commit: the mounted hook observes exactly the applied
@@ -628,16 +634,15 @@ fn a_node_mounts_all_four_seams_through_the_public_door() {
         .expect("a clean stop's flush is loadable");
     assert_eq!(loaded.locks.len(), 1, "the taken lock is in the table");
 
-    // The fence's rounds, in write order: the boot's latch, the halt's
-    // first round, the drain between the rounds, the drain-proven round.
+    // The fence's rounds, in write order: the halt's first round, the
+    // drain between the rounds, the drain-proven round. Boot only read.
     assert_eq!(
         seams.fence.tape(),
         vec![
             "read none".to_string(),
-            "commit joining@65537".to_string(),
-            "commit stopping@65537".to_string(),
+            format!("commit stopping@{}", cluster.nodes[0].own_id().0),
             "drain".to_string(),
-            "commit stopped@65537".to_string(),
+            format!("commit stopped@{}", cluster.nodes[0].own_id().0),
         ],
         "the marker machine's whole schedule rode the mounted fence"
     );
@@ -656,7 +661,7 @@ fn the_fence_door_carries_the_boot_classification_and_the_law_rides_it() {
     assert_eq!(cluster.nodes[0].stop(), OK, "life one stops clean");
     let life_one_tape = seams.fence.tape();
     assert!(
-        life_one_tape.contains(&"commit stopped@65537".to_string()),
+        life_one_tape.contains(&format!("commit stopped@{}", cluster.nodes[0].own_id().0)),
         "life one's halt wrote its drain-proven round through the mounted \
          fence: {life_one_tape:?}"
     );
@@ -670,6 +675,7 @@ fn the_fence_door_carries_the_boot_classification_and_the_law_rides_it() {
     let a = Node::open_with_seams(
         &members(),
         "a",
+        0,
         seams.state_path.to_str().expect("the path is UTF-8"),
         None,
         0,
@@ -683,6 +689,7 @@ fn the_fence_door_carries_the_boot_classification_and_the_law_rides_it() {
     let b = Node::open(
         &members(),
         "b",
+        0,
         dir.join("node-b2.marker")
             .to_str()
             .expect("the path is UTF-8"),
@@ -694,6 +701,7 @@ fn the_fence_door_carries_the_boot_classification_and_the_law_rides_it() {
     let c = Node::open(
         &members(),
         "c",
+        0,
         dir.join("node-c2.marker")
             .to_str()
             .expect("the path is UTF-8"),
@@ -720,21 +728,17 @@ fn the_fence_door_carries_the_boot_classification_and_the_law_rides_it() {
          {tape:?}"
     );
     assert!(
-        tape.contains(&"boot.clean-latch"),
-        "the clean start latched through the mounted fence: {tape:?}"
+        !tape.contains(&"boot.clean-latch"),
+        "the clean start performs no startup latch: {tape:?}"
     );
     assert!(
         !tape.contains(&"boot.crashed"),
         "a clean stop is never a crash: {tape:?}"
     );
     assert_eq!(
-        fence.tape()[..2],
-        [
-            "read stopped".to_string(),
-            "commit restarting@65537".to_string()
-        ],
-        "the classification's read and the latch went through the mounted \
-         fence: {:?}",
+        fence.tape(),
+        vec!["read stopped".to_string()],
+        "the classification only read through the mounted fence: {:?}",
         fence.tape()
     );
 

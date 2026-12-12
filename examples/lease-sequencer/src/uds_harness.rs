@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+use vrr::ids::NodeId;
 
 const OUTPUT_SEND: u32 = 1;
 const OUTPUT_REPLY: u32 = 2;
@@ -40,6 +41,13 @@ pub fn millis() -> u64 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The harness's identity mint: the descriptor's transport id is the
+/// member's identity, so the driver's u32 addressing and the protocol's
+/// opaque identities coincide by construction (clean boots only).
+fn member_identity(transport: u32) -> NodeId {
+    NodeId::from(u128::from(transport))
 }
 
 fn header_fields(front: &[u8]) -> Option<(u32, u32, u32, u64)> {
@@ -294,12 +302,18 @@ impl NodeHost {
         let members = options
             .members
             .iter()
-            .map(|(id, name)| format!("{id}:{name}"))
+            // The v2 descriptor grammar's short form `<identity>:<system>:<name>`:
+            // the harness pins system 1 and mints each member's identity as
+            // its transport id, so the driver's u32 addressing and the
+            // protocol's opaque identities coincide by construction for the
+            // node's life (the harness runs clean boots only).
+            .map(|(id, name)| format!("{id}:1:{name}"))
             .collect::<Vec<_>>()
             .join("\0");
         let node = Node::open(
             &members,
             &options.name,
+            0,
             options.state.to_str().expect("state path"),
             None,
             0,
@@ -307,6 +321,17 @@ impl NodeHost {
         )
         .unwrap_or_else(|code| panic!("harness node boot failed with code {code}"));
         let own_id = node.own_id();
+        // The harness's own transport id: the descriptor row named for this
+        // node, the u32 the driver routes by (the identity's low word by the
+        // mint above).
+        let own_transport = options
+            .members
+            .iter()
+            .find(|(_, name)| *name == options.name)
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| {
+                u32::try_from(own_id.0).expect("the own identity is a transport id")
+            });
         let _ = std::fs::remove_file(&options.request_path);
         let listener = UnixListener::bind(&options.request_path)?;
         listener.set_nonblocking(true)?;
@@ -325,9 +350,9 @@ impl NodeHost {
                 options.leader_timeout_min_ms,
                 options.leader_timeout_max_ms,
             ),
-            rng: Rng::new(millis() ^ (own_id as u64) ^ (std::process::id() as u64)),
+            rng: Rng::new(millis() ^ (own_transport as u64) ^ (std::process::id() as u64)),
             node,
-            own_id,
+            own_id: own_transport,
             own_name: options.name.clone(),
             listener,
             request: None,
@@ -433,10 +458,10 @@ impl NodeHost {
         match chan {
             CHAN_VRR => {
                 self.on_leader_commit(from, rest, now);
-                if self.node.status().leader == from {
+                if self.node.status().leader == Some(member_identity(from)) {
                     self.leader_since = now;
                 }
-                let _ = self.node.receive(from, rest);
+                let _ = self.node.receive(member_identity(from), rest);
                 self.flush_outputs(now);
             }
             CHAN_APP if !rest.is_empty() => match rest[0] {
@@ -459,14 +484,15 @@ impl NodeHost {
                 let status = self.node.status();
                 let mid = message_id_of(&String::from_utf8_lossy(rest));
                 if rc == NOT_LEADER
-                    && status.leader != u32::MAX
-                    && status.leader != self.own_id
                     && let Some(mid) = mid
+                    && let Some(leader) = status.leader
+                    && leader != member_identity(self.own_id)
+                    && let Some(leader_transport) = u32::try_from(leader.0).ok()
                 {
                     let mut payload = vec![FORWARD_REQUEST];
                     payload.extend_from_slice(&mid);
                     payload.extend_from_slice(rest);
-                    self.send_driver(status.leader, CHAN_APP, &payload);
+                    self.send_driver(leader_transport, CHAN_APP, &payload);
                     return;
                 }
                 if let Some(mid) = mid {
@@ -499,7 +525,10 @@ impl NodeHost {
             let status = self.node.status();
             self.note(&format!(
                 "timeout-wait leader={} next_wait={wait}",
-                status.leader
+                status
+                    .leader
+                    .map(|leader| leader.to_string())
+                    .unwrap_or_else(|| "-".to_string())
             ));
         }
     }
@@ -509,10 +538,18 @@ impl NodeHost {
         if status.config_era != status.era {
             return;
         }
-        if status.leader == self.own_id || status.leader == u32::MAX {
+        if status.leader == Some(member_identity(self.own_id)) || status.leader.is_none() {
             return;
         }
-        let watched = (status.config_era, status.leader);
+        // The watch key's second word is the leader's transport id under the
+        // harness's identity mint (the identity's low word).
+        let watched = (
+            status.config_era,
+            status
+                .leader
+                .and_then(|leader| u32::try_from(leader.0).ok())
+                .unwrap_or(u32::MAX),
+        );
         if self.leader_timeout.watched() != Some(watched) {
             self.leader_timeout.watch(watched, now, self.rng.unit());
         }
@@ -530,7 +567,10 @@ impl NodeHost {
             "leader-timeout-detect node={} era={} leader={} silence={silence} deadline={} addr=uds",
             self.own_name,
             status.config_era,
-            status.leader,
+            status
+                .leader
+                .map(|leader| leader.to_string())
+                .unwrap_or_else(|| "-".to_string()),
             self.leader_timeout.deadline_ms()
         ));
         let drives = self.node.voting_weight().is_some_and(|weight| weight > 0);
@@ -546,7 +586,7 @@ impl NodeHost {
     fn on_leader_commit(&mut self, from: u32, rest: &[u8], now: u64) {
         if rest.len() < 21
             || u32::from_be_bytes(rest[0..4].try_into().expect("4 bytes")) != VRR_COMMIT_TAG
-            || self.node.status().leader != from
+            || self.node.status().leader != Some(member_identity(from))
         {
             return;
         }
@@ -556,7 +596,7 @@ impl NodeHost {
     fn heartbeat_op(&mut self, now: u64) {
         let status = self.node.status();
         if status.state != STATE_NORMAL
-            || status.leader != self.own_id
+            || status.leader != Some(member_identity(self.own_id))
             || status.config_era != status.era
             || now.saturating_sub(self.last_leader_commit_ms) < self.heartbeat_ms
         {
@@ -575,11 +615,20 @@ impl NodeHost {
 
     fn timers(&mut self, now: u64) {
         let status = self.node.status();
-        if status.leader != self.last_seen_leader {
-            self.last_seen_leader = status.leader;
+        let seen_leader = status
+            .leader
+            .and_then(|leader| u32::try_from(leader.0).ok())
+            .unwrap_or(u32::MAX);
+        if seen_leader != self.last_seen_leader {
+            self.last_seen_leader = seen_leader;
             self.note(&format!(
                 "leader leader={} era={} view={}",
-                status.leader, status.era, status.view
+                status
+                    .leader
+                    .map(|leader| leader.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                status.era,
+                status.view
             ));
             self.rearm_election_wait(now);
         }
@@ -590,7 +639,7 @@ impl NodeHost {
             self.heartbeat_op(now);
         }
         self.leader_timeout_step(now);
-        if status.state == STATE_NORMAL && status.leader == self.own_id {
+        if status.state == STATE_NORMAL && status.leader == Some(member_identity(self.own_id)) {
             self.leader_since = now;
         } else {
             let wait = self.election_wait();
@@ -613,7 +662,10 @@ impl NodeHost {
             self.note(&format!(
                 "status state={} leader={} era={} view={} config_era={} voting={voting}",
                 lunet_advisory_lock::replication_state_name(status.state),
-                status.leader,
+                status
+                    .leader
+                    .map(|leader| leader.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
                 status.era,
                 status.view,
                 status.config_era
@@ -626,7 +678,7 @@ impl NodeHost {
             if out.kind == OUTPUT_SEND {
                 let status = self.node.status();
                 let payload = if status.state == STATE_NORMAL
-                    && status.leader == self.own_id
+                    && status.leader == Some(member_identity(self.own_id))
                     && out.bytes.len() >= 21
                     && u32::from_be_bytes(out.bytes[0..4].try_into().expect("4 bytes"))
                         == VRR_COMMIT_TAG
@@ -636,7 +688,12 @@ impl NodeHost {
                 } else {
                     out.bytes.clone()
                 };
-                self.send_driver(out.to, CHAN_VRR, &payload);
+                self.send_driver(
+                    u32::try_from(out.to.0)
+                        .expect("harness identities are the descriptor transport ids"),
+                    CHAN_VRR,
+                    &payload,
+                );
             } else if out.kind == OUTPUT_REPLY {
                 self.send_driver(0, CHAN_CLIENT, &out.bytes);
             }
