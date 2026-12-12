@@ -1385,6 +1385,74 @@ impl Node {
         OK
     }
 
+    /// The restarted replica's addressing notice — the one VRR body the
+    /// adapter decodes. The wire's transport rows outlive identities, so
+    /// the bumped node announces on the row it already owns and every
+    /// receiving peer binds that row to the replacement identity BEFORE
+    /// the core sees the datagram: the core attributes a peer message to
+    /// the identity the adapter names, and the announcement's own forgery
+    /// guard drops a `Reincarnation` whose sender is not the fresh
+    /// identity the body carries. The bind is additive and idempotent,
+    /// safe before the commit exactly as the join broadcast's row
+    /// binding is — the core sends nothing to a pre-commit non-member —
+    /// and the committed membership stays authoritative
+    /// ([`reconcile_transport_identities`] follows the identities the
+    /// protocol commits). A datagram that is not the notice, or a notice
+    /// whose claim does not hold, binds nothing; the core's own gates
+    /// then judge the message.
+    ///
+    /// The claim, stated once: the row exists and names the same system,
+    /// and the identity the row currently carries is the one the
+    /// announcement supersedes — or the replacement itself, the
+    /// idempotent re-announce of the recovery loop's §8 continuation.
+    /// This host's announcement always names the superseded identity,
+    /// so a notice without one binds nothing.
+    fn notice_reincarnation(&mut self, transport: u32, data: &[u8]) {
+        if data.len() > MAX_DATAGRAM {
+            return;
+        }
+        let Ok(message) = Message::unpack_from(data) else {
+            return;
+        };
+        if message.header.tag != Tag::Reincarnation {
+            return;
+        }
+        let Body::Reincarnation {
+            system, old, new, ..
+        } = &message.body
+        else {
+            return;
+        };
+        let (system, new) = (*system, *new);
+        if self.system_by_transport.get(&transport) != Some(&system) {
+            return;
+        }
+        let claim_holds = match (old, self.identity_by_transport.get(&transport)) {
+            (Some(old), Some(bound)) => bound == old || *bound == new,
+            _ => false,
+        };
+        if !claim_holds {
+            return;
+        }
+        if self.identity_by_transport.get(&transport) != Some(&new) {
+            self.identity_by_transport.insert(transport, new);
+            self.transport_by_identity.insert(new, transport);
+            trace_line!("address.reincarnation");
+        }
+    }
+
+    /// One transport-attributed peer datagram: the addressing notice rides
+    /// the same bytes ([`notice_reincarnation`] rebinds a reincarnation's
+    /// row first), then the row's live identity names the sender the core
+    /// sees. An unknown transport refuses the datagram.
+    pub fn receive_via_transport(&mut self, transport: u32, data: &[u8]) -> i32 {
+        self.notice_reincarnation(transport, data);
+        let Some(from) = self.identity_for_transport(transport) else {
+            return INVALID;
+        };
+        self.receive(from, data)
+    }
+
     /// One fenced-boot drive: re-announces a dirty restart's system and
     /// optional old identity before ticking. Never fabricates recovered state.
     pub fn recover(&mut self) -> i32 {
@@ -2429,6 +2497,7 @@ fn node_from_sink(
             cluster,
             system.get(),
             Arc::clone(&marker_log),
+            state_store.artefact_write_time(),
         ),
     };
     #[cfg(not(unix))]
@@ -2442,6 +2511,7 @@ fn node_from_sink(
                 cluster,
                 system.get(),
                 Arc::clone(&marker_log),
+                state_store.artefact_write_time(),
             )
         }
     };
@@ -2455,22 +2525,15 @@ fn node_from_sink(
             .map(|(variant, dir)| (variant, dir.as_path())),
     )?;
     let own_id = decision.identity;
-    // The boot law's state half: the marker record vouches only for the
-    // state beneath it. A marker-clean verdict whose state artefact was
-    // written strictly after the record names a life the record never
-    // vouched for — the killed life's ticks over the clean-stop
-    // artefact — and the boot refuses that artefact exactly as a
-    // crashed boot refuses it: the artefact is forgotten and never
-    // read, and the table rebuilds from the replica stream. The
-    // identity, era and view the record vouches for still resume: the
-    // clean-stop resume is untouched.
-    let state_unvouched = decision.vouched.is_some()
-        && crate::marker_store::record_write_time(&state_path)
-            .is_some_and(|record| state::artefact_newer_than(state_store.as_ref(), record));
-    if state_unvouched {
-        trace_line!("boot.state-unvouched");
-    }
-    let not_a_clean_boot = decision.vouched.is_none() || state_unvouched;
+    // The recency law lives in the marker store's read: a flushed record
+    // whose state artefact post-dates it never reaches the clean
+    // classification — the read demotes it to the crashed verdict, so
+    // the boot mints the fresh identity and announces the reincarnation
+    // with the old. Every boot the record did not vouch for (the first
+    // life, the crash, the demotion) refuses the state artefact the
+    // same way: the store forgets it and the lock table rebuilds from
+    // the replica stream.
+    let not_a_clean_boot = decision.vouched.is_none();
     if not_a_clean_boot {
         state_store.forget();
     }
@@ -3029,10 +3092,7 @@ pub unsafe extern "C" fn lunet_lock_node_receive(
         let Ok(data) = (unsafe { bytes(len, data) }) else {
             return INVALID;
         };
-        let Some(from) = node.identity_for_transport(from) else {
-            return INVALID;
-        };
-        node.receive(from, data)
+        node.receive_via_transport(from, data)
     })
 }
 

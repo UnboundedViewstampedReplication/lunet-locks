@@ -468,7 +468,7 @@ fn a_stopped_life_reopens_clean_and_a_crashed_life_mints_again() {
 }
 
 #[test]
-fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
+fn the_next_boot_treats_a_state_artefact_newer_than_the_record_as_a_crash() {
     let dir = scratch("artefact-freshness");
     let state = dir.join("state");
     let tape = WriteTape::default();
@@ -504,8 +504,12 @@ fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
     let clean_census = census_paths();
     assert!(clean_census.contains(&"boot.clean"));
     assert!(
-        !clean_census.contains(&"boot.state-unvouched"),
+        !clean_census.contains(&"marker.read.recency-crash"),
         "the vouched artefact is trusted"
+    );
+    assert!(
+        !clean_census.contains(&"boot.crashed"),
+        "the record's own clean verdict classifies the resume"
     );
     assert_eq!(
         store.forgets(),
@@ -527,26 +531,37 @@ fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
         .expect("the killed life's tick writes the artefact");
 
     // The next boot: the marker alone still says clean, but the record
-    // vouches only for the state beneath it. The newer artefact is
-    // unvouched — refused exactly as a crashed boot refuses it: the
-    // artefact is forgotten, never read, and the table rebuilds from
-    // the replica stream.
+    // vouches only for the state beneath it. The newer artefact names a
+    // later life under the recorded identity — a life that never reached
+    // its stop path, since the record was never rewritten — so the
+    // recorded identity is dead with it: the boot classifies crashed,
+    // mints the fresh identity, and announces the reincarnation with the
+    // old identity. The artefact is forgotten, never read, and the table
+    // rebuilds from the replica stream.
     let _ = census_paths();
     let third =
         boot_on_disk(&state, Arc::new(disk.clone()), store.clone()).expect("the next boot starts");
-    assert_eq!(
+    assert_ne!(
         third.own_id_bytes(),
         identity,
-        "the record's identity resume stands"
+        "the recorded identity died with the later life: the boot mints fresh"
     );
-    let dirty_census = census_paths();
+    let crashed_census = census_paths();
     assert!(
-        dirty_census.contains(&"boot.clean"),
-        "the marker's own verdict is still clean"
+        crashed_census.contains(&"marker.read.recency-crash"),
+        "the recency law demotes the record's flushed verdict"
     );
     assert!(
-        dirty_census.contains(&"boot.state-unvouched"),
-        "the artefact newer than the record is refused"
+        crashed_census.contains(&"boot.crashed"),
+        "the boot classifies crashed"
+    );
+    assert!(
+        crashed_census.contains(&"boot.reincarnate"),
+        "the reincarnation is announced with the old identity"
+    );
+    assert!(
+        !crashed_census.contains(&"boot.clean"),
+        "no clean verdict survives an artefact newer than the record"
     );
     assert_eq!(
         store.forgets(),

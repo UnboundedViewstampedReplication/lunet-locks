@@ -250,21 +250,22 @@ pub fn lazy_load(
     Ok(loaded)
 }
 
-/// The boot gate's freshness law, the state half of the boot law: the
-/// clean stop flushes the lock table strictly before it writes the
-/// marker record, so the record vouches for the state beneath it and
-/// its own write time is the upper bound of the state it vouches for.
-/// A state artefact written strictly after the record belongs to a
-/// later life the record never vouched for — the killed life's ticks
-/// over the clean-stop artefact — and no clean boot may read it.
+/// The boot gate's freshness law, the recency comparison behind the boot
+/// classification: the clean stop flushes the lock table strictly before
+/// it writes the marker record, so the record's write time is the upper
+/// bound of the state it vouches for. An artefact written strictly after
+/// the record belongs to a later life the record never vouched for —
+/// the killed life's ticks over the clean-stop artefact — and the boot
+/// treats that life exactly as a crashed boot treats the record: the
+/// recorded identity is dead (the boot mints a fresh identity and
+/// announces the reincarnation with the old) and the artefact is
+/// unvouched (never read; the table rebuilds from the replica stream).
 ///
-/// Returns `true` when the store's artefact post-dates `record`: the
-/// dirty verdict for the state half, whatever the marker says. A store
-/// that cannot name its artefact's write time is never newer; the
-/// marker's verdict stands on its own.
+/// Returns `true` when `artefact` post-dates `record`. A time that
+/// cannot be named is never newer: a store that cannot name its
+/// artefact's write time, or a boot whose record cannot be named,
+/// leaves the marker's verdict standing on its own.
 #[must_use]
-pub fn artefact_newer_than(store: &dyn StateStore, record: SystemTime) -> bool {
-    store
-        .artefact_write_time()
-        .is_some_and(|artefact| artefact > record)
+pub fn artefact_newer_than(artefact: Option<SystemTime>, record: Option<SystemTime>) -> bool {
+    artefact.is_some_and(|fresh| record.is_some_and(|written| fresh > written))
 }

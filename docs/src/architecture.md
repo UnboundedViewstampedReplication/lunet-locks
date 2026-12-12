@@ -437,12 +437,24 @@ the membership sidecar described under
 [membership snapshots](membership-snapshots.md).
 
 The marker classifies the boot: a working quorum that reads `flushed` is
-a clean start; `unflushed` — the state a fresh store formats, the
-running state of a process that has not reached its stop path —
-classifies **dirty**, as does any halt that stopped mid-ceremony.
-Startup writes nothing: there is no boot-time marker round, no emission
-gate, and no running latch — a crash leaves the previous record
-untouched for the next boot's read to judge.
+a clean start; a halt that stopped mid-ceremony — the record still
+naming the first round's `stopped` — classifies **dirty**. `unflushed`
+is the operator's reset record and nothing else: no runtime writer
+produces it — a fresh store formats no record at all, so the first boot
+reads absence, and a running process never holds one, because startup
+writes nothing and the stop path's own first round names `stopped`, never
+`unflushed` — so the manufactured record's identity is vouched for by
+nothing and classifies **dirty**. The record's write time is the upper
+bound of the state it vouches for — the clean stop flushes the lock
+table strictly before it writes the record — so a state artefact that
+post-dates the record proves a later life under the recorded identity,
+a life that never reached its stop path, for the record was never
+rewritten: the recorded identity is dead with it, and the boot
+classifies **dirty** — minting the fresh identity, announcing the
+reincarnation with the old identity, and rebuilding the table from the
+replica stream. Startup writes nothing: there is no boot-time marker
+round, no emission gate, and no running latch — a crash leaves the
+previous record untouched for the next boot's read to judge.
 
 The clean stop is the one durable write on the shutdown path. The wire
 closes first; the identity's `stopped` round commits; the view record —
