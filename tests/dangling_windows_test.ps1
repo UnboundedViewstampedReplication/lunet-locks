@@ -1,6 +1,27 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $luajit = (Get-Command luajit).Source
+# On the Windows CI lane the interpreter comes from gh-actions-lua, whose
+# MSYS `make install` lands `luajit` on PATH without the .exe extension,
+# beside a lua.exe copy of the same interpreter. Start-Process launches
+# through ShellExecute, which refuses an extension-less binary ("the
+# system cannot find all the information required"), so resolve to the
+# .exe twin. Extension-less Unix installs have no twin and launch fine,
+# so they pass through; a Windows layout without any twin cannot be
+# spawned at all and is a hard error.
+if (-not [IO.Path]::GetExtension($luajit)) {
+    $binDir = Split-Path -Parent $luajit
+    $exeTwin = $null
+    foreach ($name in @('luajit.exe', 'lua.exe')) {
+        $candidate = Join-Path $binDir $name
+        if (Test-Path -LiteralPath $candidate) { $exeTwin = $candidate; break }
+    }
+    if ($exeTwin) {
+        $luajit = $exeTwin
+    } elseif ($env:OS -eq 'Windows_NT') {
+        throw "LuaJIT resolved to extension-less $luajit with no launchable .exe twin beside it"
+    }
+}
 $work = Join-Path $root '.tmp\dangling path with spaces'
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $childScript = Join-Path $work 'dangling-child.lua'

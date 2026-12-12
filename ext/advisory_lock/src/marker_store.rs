@@ -518,7 +518,7 @@ fn write_windows_marker_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         disk.rename(&temporary, path)?;
-        crate::ffi::sync_parent(&disk, path)
+        crate::ffi::sync_parent(&*disk, path)
     })();
     if result.is_err() {
         let _ = disk.remove_file(&temporary);
