@@ -203,32 +203,15 @@ jobs:
       - uses: leafo/gh-actions-lua@v13
         with:
           luaVersion: "luajit-2.1"
-      # The leafo luarocks action cannot install on Windows at all: it
-      # builds from source through `./configure` + make, and the actions
-      # exec layer refuses to launch an extension-less POSIX script, so
-      # this lane died on every run with `Unable to locate executable
-      # file: ...luarocks-3.13.0\configure`. The luarocks organisation's
-      # continuation of the action instead installs the official prebuilt
-      # luarocks.exe for Windows and configures it against the .lua tree
-      # above; its own CI runs this exact shape (msvc + LuaJIT + a rock
-      # install) green on windows-latest. The version is pinned so a future
-      # default bump cannot move the lane.
-      - uses: luarocks/gh-actions-luarocks@v7
-        with:
-          luaRocksVersion: "3.13.0"
-      - name: Install Teal for Windows tooling checks
-        shell: pwsh
-        # luarocks.org intermittently answers 500 to a rock fetch; a spaced
-        # retry clears it (see the test job's deps step).
-        run: |
-          $maxAttempts = 3
-          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            luarocks install tl --tree=.rocks
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            Write-Host "luarocks install tl failed (attempt $attempt of $maxAttempts)"
-            if ($attempt -lt $maxAttempts) { Start-Sleep -Seconds 20 }
-          }
-          exit 1
+      # No luarocks on this lane: nothing the windows suite consumes is a
+      # rock (windows/test.ps1 drives the packaged runtime and the Rust
+      # crates; tests/dangling_windows_test.ps1 needs only the luajit on
+      # PATH that the .lua action above installs). The leafo luarocks
+      # action cannot install on Windows at all (its extension-less
+      # configure script is refused by the actions exec layer), and even
+      # the prebuilt luarocks.exe cannot link C rocks against the LuaJIT
+      # tree without a LUA_LIBDIR the action never sets - so the step was
+      # dead weight that reddened the lane. Deleted rather than repaired.
       - uses: dtolnay/rust-toolchain@1.96
       - name: Download generated service tree
         uses: actions/download-artifact@v4
