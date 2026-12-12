@@ -1,6 +1,36 @@
 //! Host-side FFI adapter between the LuaJIT host and the uVR core
 //! (`Replica<SegmentedLog, WeightedMajority>` under `Stability::Volatile`).
 //!
+//! # Startup, identity and the clean-stop record
+//!
+//! Three names are deliberately separate. The **cluster number** selects
+//! the deployment's environment and is passed on the command line, written
+//! when the marker file is created, and checked on every boot. The
+//! **system identifier** is the human-assigned name of this box (for
+//! example `node 0`); it comes from the deployment descriptor, is checked
+//! against the record on every boot, and keys reincarnation. A mismatch
+//! on either name refuses the boot: a state file on the wrong box or in
+//! the wrong environment is never adopted.
+//!
+//! The **identity** is the opaque value the core carries in its protocol.
+//! It is a 128-bit random value minted for each new life, not a counter
+//! and not the system identifier. A clean boot trusts the flushed record
+//! and resumes with its saved identity, era and view. A crashed boot
+//! mints a new identity, announces reincarnation keyed by the system
+//! identifier, and joins at weight zero while the leader maps that system
+//! identifier to the old identity it must evict. The cluster's committed
+//! membership decides whether an identity is a voter; a node that is not
+//! already a member is synchronised before it can vote.
+//!
+//! The clean stop writes the identity, era, view and flushed markers.
+//! That is the protocol's one required durable write: without it a
+//! full-cluster stop has no record from which to resume. The
+//! demonstration also flushes its lock table alongside this write. That
+//! is the application's choice, not a protocol obligation. Startup writes
+//! nothing: there is no emission gate and no running latch. A crash
+//! leaves the previous record unchanged, and the next boot's marker read
+//! decides clean against dirty.
+//!
 //! The boundary's law: a panic never crosses into C — every ABI entry catches
 //! a panic at the boundary and aborts the process (the let-it-crash law).
 
