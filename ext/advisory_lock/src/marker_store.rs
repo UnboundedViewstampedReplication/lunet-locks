@@ -283,6 +283,7 @@ enum Backend {
     Disk {
         state: PathBuf,
         config: MarkerConfig,
+        artefact: Option<SystemTime>,
     },
     Mem(MemBackend),
     Mounted(MountedFence),
@@ -294,6 +295,7 @@ enum Backend {
     Disk {
         state: PathBuf,
         config: MarkerConfig,
+        artefact: Option<SystemTime>,
     },
     Mounted(MountedFence),
 }
@@ -317,17 +319,23 @@ pub(crate) struct GateStore {
 }
 
 impl GateStore {
+    /// The `artefact` parameter is the state store's artefact write time,
+    /// probed by the caller at boot: the recency law's freshness input
+    /// (see [`crashed_by_recency`]). `None` names no artefact — the
+    /// record's verdict stands on its own.
     pub(crate) fn new(
         state: &Path,
         sink: SinkDoor,
         cluster: u128,
         system: u16,
         ops: Arc<Mutex<Vec<String>>>,
+        artefact: Option<SystemTime>,
     ) -> GateStore {
         GateStore {
             backend: Backend::Disk {
                 state: state.to_path_buf(),
                 config: MarkerConfig::new(cluster, system),
+                artefact,
             },
             sink,
             ops,
@@ -382,18 +390,53 @@ impl GateStore {
 
 /// The durable read: absent is the first life; otherwise the v2 record's
 /// working quorum decides clean against dirty and supplies the identity.
-fn read_copies_disk(state: &Path, config: MarkerConfig) -> io::Result<Option<SuperblockCopies>> {
+/// The recency law rides the read — a flushed verdict whose state
+/// artefact post-dates the record is demoted to the crashed verdict —
+/// so the boot's classification never vouches for a life the record
+/// never did.
+fn read_copies_disk(
+    state: &Path,
+    config: MarkerConfig,
+    artefact: Option<SystemTime>,
+) -> io::Result<Option<SuperblockCopies>> {
     #[cfg(not(target_os = "windows"))]
-    {
-        read_copies_disk_zig(
-            &superblock_path(state),
-            marker::MarkerConfig::new(config.cluster_number(), config.system_identifier()),
-        )
-    }
+    let copies = read_copies_disk_zig(
+        &superblock_path(state),
+        marker::MarkerConfig::new(config.cluster_number(), config.system_identifier()),
+    );
     #[cfg(target_os = "windows")]
+    let copies = read_copies_disk_windows(state, config);
+    Ok(copies?.map(|copies| crashed_by_recency(state, copies, artefact)))
+}
+
+/// THE RECENCY LAW'S IDENTITY HALF: the marker record's clean-stop
+/// verdict vouches only for the state beneath it — the clean stop
+/// flushes the lock table strictly before it writes the record, so the
+/// record's write time is the upper bound of the state it vouches for.
+/// A state artefact written strictly after the record belongs to a
+/// later life under the recorded identity, a life that never reached
+/// its stop path (the record was never rewritten), so the recorded
+/// identity is dead with it: the read demotes the flushed verdict to
+/// the crashed verdict and the boot mints the fresh identity,
+/// announcing the reincarnation with the old. The demoted artefact is
+/// refused exactly as every crashed boot refuses it — forgotten, never
+/// read, the table rebuilt from the replica stream. A store that cannot
+/// name its artefact's write time, or a record that cannot be named, is
+/// never newer: the record's verdict stands alone. Boot only reads —
+/// the demotion writes nothing.
+fn crashed_by_recency(
+    state: &Path,
+    copies: SuperblockCopies,
+    artefact: Option<SystemTime>,
+) -> SuperblockCopies {
+    let copy = copies.copies[0];
+    if copy.marker == Marker::Stopped
+        && crate::state::artefact_newer_than(artefact, record_write_time(state))
     {
-        read_copies_disk_windows(state, config)
+        crate::trace_line!("marker.read.recency-crash");
+        return uniform(copy.identity, Marker::Joining);
     }
+    copies
 }
 
 /// The Zig quorum read behind the platform-independent disk dispatch.
@@ -591,7 +634,11 @@ impl LifecycleStore for GateStore {
     #[cfg(unix)]
     fn read_copies(&mut self) -> Result<Option<SuperblockCopies>, Self::Error> {
         match &mut self.backend {
-            Backend::Disk { state, config } => read_copies_disk(state, *config),
+            Backend::Disk {
+                state,
+                config,
+                artefact,
+            } => read_copies_disk(state, *config, *artefact),
             Backend::Mounted(fence) => fence_guard(fence).read_copies(),
             Backend::Mem(mem) => {
                 let reply = mem.rpc(&serde_json::json!({"op": "read"}))?;
@@ -625,7 +672,11 @@ impl LifecycleStore for GateStore {
     #[cfg(not(unix))]
     fn read_copies(&mut self) -> Result<Option<SuperblockCopies>, Self::Error> {
         match &mut self.backend {
-            Backend::Disk { state, config } => read_copies_disk(state, *config),
+            Backend::Disk {
+                state,
+                config,
+                artefact,
+            } => read_copies_disk(state, *config, *artefact),
             Backend::Mounted(fence) => fence_guard(fence).read_copies(),
         }
     }
@@ -637,7 +688,7 @@ impl LifecycleStore for GateStore {
             "the stop rounds are uniform 4x"
         );
         let result = match &mut self.backend {
-            Backend::Disk { state, config } => commit_disk(state, *config, copy),
+            Backend::Disk { state, config, .. } => commit_disk(state, *config, copy),
             #[cfg(unix)]
             Backend::Mem(mem) => {
                 let reply = mem.rpc(&serde_json::json!({
@@ -841,6 +892,7 @@ mod windows_tests {
             cluster,
             system,
             Arc::new(Mutex::new(Vec::new())),
+            None,
         )
     }
 
@@ -939,7 +991,67 @@ mod unix_tests {
             cluster,
             system,
             Arc::new(Mutex::new(Vec::new())),
+            None,
         )
+    }
+
+    #[test]
+    fn a_flushed_record_with_a_newer_artefact_reads_dead() {
+        let state = scratch("recency").join("state");
+        let identity = NodeId::new(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        marker::write(
+            &superblock_path(&state),
+            marker::MarkerConfig::new(0, 42),
+            marker::NodeIdentity::new(identity.0.to_le_bytes()),
+            marker::MarkerState::Flushed,
+        )
+        .unwrap();
+        let record = record_write_time(&state).expect("the written record names its write time");
+
+        // The killed life's ticks wrote a newer artefact over the
+        // clean-stop one: the flushed verdict demotes to the crashed
+        // one, the recorded identity carried with it.
+        let mut killed = GateStore::new(
+            &state,
+            door(),
+            0,
+            42,
+            Arc::new(Mutex::new(Vec::new())),
+            Some(record + std::time::Duration::from_secs(1)),
+        );
+        let copies = LifecycleStore::read_copies(&mut killed).unwrap().unwrap();
+        assert!(
+            copies
+                .copies
+                .iter()
+                .all(|copy| copy.identity == identity && copy.marker == Marker::Joining),
+            "the recency law demotes the flushed verdict to the crashed one"
+        );
+
+        // The control: an artefact the record vouches for (written at
+        // or before the record) leaves the flushed verdict standing.
+        for artefact in [
+            None,
+            Some(record),
+            Some(record - std::time::Duration::from_secs(1)),
+        ] {
+            let mut clean = GateStore::new(
+                &state,
+                door(),
+                0,
+                42,
+                Arc::new(Mutex::new(Vec::new())),
+                artefact,
+            );
+            let copies = LifecycleStore::read_copies(&mut clean).unwrap().unwrap();
+            assert!(
+                copies
+                    .copies
+                    .iter()
+                    .all(|copy| copy.identity == identity && copy.marker == Marker::Stopped),
+                "the vouched flushed verdict stands"
+            );
+        }
     }
 
     #[test]
