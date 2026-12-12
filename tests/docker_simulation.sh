@@ -62,6 +62,14 @@ test "$image_platform" = "$platform" || {
 }
 run_docker network create --subnet 172.30.77.0/24 "$network" >/dev/null
 
+# The v2 server CLI shape, as tools/lib/smoke.tl's start() and
+# tools/lease_failover_sim.rs boot it: a numeric --cluster (0 selects this
+# deployment's environment; it is written to the marker file and checked on
+# every boot) and a --descriptor carrying the v2 row grammar — one JSONL row
+# per member with id/system/identity/name/host/port/genesis. The rows baked
+# into the image at /app/docker/cluster.jsonl name this script's peer mesh
+# (the --ip addresses below, peer ports 29111-29113); the client listener
+# stays the published 2910X port.
 start_node() {
     name=$1
     address=$2
@@ -77,7 +85,7 @@ start_node() {
         "$image" \
         --node "$name" --client "0.0.0.0:2910${name#n}" \
         --state "/var/lib/lunet-lock/${name}.nonce" \
-        --cluster /app/docker/cluster.jsonl >/dev/null
+        --cluster 0 --descriptor /app/docker/cluster.jsonl >/dev/null
     containers="$containers ${network}-${name}"
 }
 
