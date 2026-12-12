@@ -171,6 +171,19 @@ docker-build: build lunet-runtime
 		echo "ERROR: built image is $$image, expected native $$server" >&2; exit 1; \
 	}
 
+# The three-container lane: builds the image, boots the genesis trio with the
+# v2 server CLI (numeric --cluster 0 + --descriptor /app/docker/cluster.jsonl,
+# the shape tools/lib/smoke.tl's start() and tools/lease_failover_sim.rs boot),
+# then drives the external-stable clients through the published ports.
+# CI STATUS, recorded honestly: ci.yml's docker-simulation job is gated on
+# `github.ref_type == 'tag'` — it runs ONLY on tagged builds and shows as
+# skipped on every branch push and PR, so ordinary CI traffic never proves
+# this lane. Until a tag build exercises it, the lane's proof is static:
+# shellcheck on tests/docker_simulation.sh (NOTE: `make sh-check` covers only
+# examples/lease-sequencer/bin/*.sh, NOT tests/), docker/cluster.jsonl parsed
+# by the real cluster_config v2 grammar, and the v2 flags accepted by
+# build/server.lua (verified locally up to the peer bind, which only exists
+# inside the docker network).
 docker-simulation: docker-build $(SIM_BIN)
 	tools/check_stale.lua image $(DOCKER_IMAGE)
 	SIM_BIN=$(abspath $(SIM_BIN)) DOCKER_IMAGE=$(DOCKER_IMAGE) DOCKER_PLATFORM=$(DOCKER_PLATFORM) SIM_DURATION=$(SIM_DURATION) tests/docker_simulation.sh
