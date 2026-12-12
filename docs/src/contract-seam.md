@@ -144,11 +144,11 @@ experimental scaffolding.
 
 ## The consumption shape
 
-This repository consumes `uvr-core` as a plain git-tag dependency —
-`vrr = { package = "uvrr-core", git = "…", tag = "…" }`. There is no
-submodule and no `[patch]` override: the tag in the manifest is the code that
-builds, and a version bump is a one-line manifest diff that review sees as a
-version bump. When the upstream demo ships, the tag bumps, and the industrial
+This repository consumes `uvr-core` as a plain git-rev dependency —
+`vrr = { package = "uvr-core", git = "…", rev = "…" }`. There is no
+submodule and no `[patch]` override: the rev in the manifest is the code that
+builds, and a re-pin is a one-line manifest diff that review sees as a
+re-pin. When the upstream demo ships, the rev bumps, and the industrial
 implementations mount onto the tested core without the machinery changing.
 
 ## The embedding API
