@@ -13,7 +13,7 @@ this audit" instead of asserted.
 
 | Path | Upstream | Version | Licence |
 |---|---|---|---|
-| `ext/tbio-core/zig/src/` | [tigerbeetle/tigerbeetle](https://github.com/tigerbeetle/tigerbeetle) | release tag `0.17.9` (the AOF strip; file map in `ext/tbio-core/VENDORED.md`) | Apache-2.0 (see `ext/tbio-core/LICENSE-TigerBeetle`) |
+| `ext/tbio-core/zig/src/` | [tigerbeetle/tigerbeetle](https://github.com/tigerbeetle/tigerbeetle) | release tag `0.17.9` (the AOF strip; file map in `ext/tbio-core/VENDORED.md`), vendored via the `ext/tbio-core` submodule at `14c8d0e57df79ca6b71480b92ad7f9ee35bde1c5` (marker record format version 2) | Apache-2.0 (see `ext/tbio-core/LICENSE-TigerBeetle`) |
 
 The vendored tree carries only the AOF code path and its minimal
 dependency closure, compiled to a C-ABI cdylib behind the safe Rust
@@ -47,14 +47,15 @@ were verified against the crates.io licence field for each pinned version.
 | `tracing-attributes` | 0.1.31 | MIT | proc-macro of `tracing` |
 | `tracing-core` | 0.1.36 | MIT | dependency of `tracing` |
 | `io-uring` | 0.7.15 | MIT OR Apache-2.0 | Linux-only direct dependency, compiled into the cdylib |
-| `vrr` (package `uvrr-core`) | upstream tag `v0.16.0` | MIT | git dependency at tag `v0.16.0`, linked into the cdylib |
+| `vrr` (package `uvr-core`) | git rev `773412bf44db8dfc311e0401bc434f9b3cc878fd` (crate version `0.16.0`) | MIT | git dependency at that rev, linked into the cdylib |
 | `proptest` | 1.11.0 | MIT OR Apache-2.0 | dev-dependency; tests only, not shipped |
 
-The `vrr` dependency is the upstream `uvrr-core` crate, fetched by cargo
-from [UnboundedViewstampedReplication/uvr-core](https://github.com/UnboundedViewstampedReplication/uvr-core) at tag
-`v0.16.0` (lockfile commit `b06bff0`). Its MIT licence and the upstream
+The `vrr` dependency is the upstream `uvr-core` crate, fetched by cargo
+from [lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) at rev
+`773412bf44db8dfc311e0401bc434f9b3cc878fd` (crate version `0.16.0`; the same
+rev is what both committed `Cargo.lock` files record). Its MIT licence and the upstream
 copyright (Copyright (c) 2026 Simon Massey) are verified against the
-upstream `LICENSE` and `Cargo.toml` (`license = "MIT"`) at that tag; no
+upstream `LICENSE` and `Cargo.toml` (`license = "MIT"`) at that rev; no
 copy of the source is stored in this repository.
 
 ### `ext/lock_feed` — `lock-feed` (smoke/tooling, not in the release archive)
@@ -115,7 +116,8 @@ attribution obligations met by this file and the shipped `LICENSE`.
 
 ## Statement on bugs in vendored and derived code
 
-Bugs in the `uvrr-core` git dependency (tag `v0.16.0`) or the derived
+Bugs in the `uvr-core` git dependency (rev
+`773412bf44db8dfc311e0401bc434f9b3cc878fd`) or the derived
 `console/assets/styles.css` are routed to this project in the first
 instance only. We reproduce the bug against the consumed version and, when
 the defect exists upstream, report it to the upstream project so both

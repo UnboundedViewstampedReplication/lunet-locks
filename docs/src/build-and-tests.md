@@ -170,7 +170,8 @@ does not take over within five seconds. Logs and node process state are kept in
 `make docker-simulation` first assembles a disposable Cargo-vendored context,
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
-`uvr-core` source at tag `v0.16.0` into the vendor directory — and the
+`uvr-core` source at its pinned rev
+`773412bf44db8dfc311e0401bc434f9b3cc878fd` into the vendor directory — and the
 `ext/tbio-core` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig

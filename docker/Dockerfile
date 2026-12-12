@@ -95,7 +95,7 @@ WORKDIR /app
 COPY ext/tbio-core /app/ext/tbio-core
 COPY ext/advisory_lock /app/ext/advisory_lock
 RUN cargo clean --release --manifest-path /app/ext/advisory_lock/Cargo.toml \
-        --package uvrr-core \
+        --package uvr-core \
     && cargo build --release --locked --manifest-path /app/ext/advisory_lock/Cargo.toml
 
 # The diagnosis-kit stage: the demo crate's binaries (the lease-sequencer
