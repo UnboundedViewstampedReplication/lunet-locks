@@ -182,6 +182,7 @@ impl LifecycleStore for CountingFence {
 struct CountingStore {
     inner: FileStateStore,
     flushes: Arc<Mutex<usize>>,
+    forgets: Arc<Mutex<usize>>,
 }
 
 impl CountingStore {
@@ -189,11 +190,16 @@ impl CountingStore {
         Self {
             inner: FileStateStore::new(state),
             flushes: Arc::new(Mutex::new(0)),
+            forgets: Arc::new(Mutex::new(0)),
         }
     }
 
     fn flushes(&self) -> usize {
         *self.flushes.lock().unwrap()
+    }
+
+    fn forgets(&self) -> usize {
+        *self.forgets.lock().unwrap()
     }
 }
 
@@ -215,6 +221,7 @@ impl Clone for CountingStore {
                     .join(base),
             ),
             flushes: Arc::clone(&self.flushes),
+            forgets: Arc::clone(&self.forgets),
         }
     }
 }
@@ -227,6 +234,14 @@ impl StateStore for CountingStore {
 
     fn load(&self) -> io::Result<Option<lunet_advisory_lock::locks::StateSnapshot>> {
         self.inner.load()
+    }
+
+    fn artefact_write_time(&self) -> Option<std::time::SystemTime> {
+        self.inner.artefact_write_time()
+    }
+
+    fn forget(&mut self) {
+        *self.forgets.lock().unwrap() += 1;
     }
 }
 
@@ -284,6 +299,24 @@ fn view_record(state: &Path) -> (u32, u32) {
     (
         fields.next().expect("era").parse().expect("numeric era"),
         fields.next().expect("view").parse().expect("numeric view"),
+    )
+}
+
+/// The boot over the disk's own marker record (no mounted fence), so
+/// the gate's freshness law sees the record file the clean stop wrote.
+fn boot_on_disk(state: &Path, disk: Arc<dyn Disk>, store: CountingStore) -> Result<Node, i32> {
+    Node::open_with_seams(
+        MEMBERS,
+        "a",
+        CLUSTER,
+        state.to_str().expect("the state path is UTF-8"),
+        None,
+        0,
+        PRIMARY_TIMEOUT_MS,
+        disk,
+        Box::new(store),
+        Arc::new(Mutex::new(NoOpHook)),
+        None,
     )
 }
 
@@ -511,4 +544,92 @@ fn a_stopped_life_reopens_clean_and_a_crashed_life_mints_again() {
     .expect("the crashed life boots");
     assert_ne!(crashed.own_id_bytes(), first_identity);
     let _ = census_paths();
+}
+
+#[test]
+fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
+    let dir = scratch("artefact-freshness");
+    let state = dir.join("state");
+    let disk = CountingDisk::new();
+    let store = CountingStore::new(&state);
+    // Life one: the first life stops cleanly, so the marker record and
+    // the state artefact it vouches for land beside each other — the
+    // artefact's flush strictly before the record's flushed round.
+    let mut first =
+        boot_on_disk(&state, Arc::new(disk.clone()), store.clone()).expect("the first life boots");
+    let identity = first.own_id_bytes();
+    let ballot = first.status();
+    assert_eq!(first.stop(), OK);
+    drop(first);
+    // The first life's own boot was not a clean one (no marker existed
+    // yet), so it forgot the artefact once; every later count is
+    // against that baseline.
+    let forgets_after_first = store.forgets();
+    disk.writes.lock().unwrap().clear();
+
+    // The clean restart: the record vouches for the artefact beneath
+    // it, so the boot resumes the recorded identity and era/view and
+    // trusts the artefact.
+    let _ = census_paths();
+    let second =
+        boot_on_disk(&state, Arc::new(disk.clone()), store.clone()).expect("the clean life boots");
+    assert_eq!(second.own_id_bytes(), identity);
+    assert_eq!(
+        (second.status().era, second.status().view),
+        (ballot.era, ballot.view),
+        "the clean-stop resume is untouched"
+    );
+    let clean_census = census_paths();
+    assert!(clean_census.contains(&"boot.clean"));
+    assert!(
+        !clean_census.contains(&"boot.state-unvouched"),
+        "the vouched artefact is trusted"
+    );
+    assert_eq!(
+        store.forgets(),
+        forgets_after_first,
+        "the clean boot forgets nothing"
+    );
+    assert_eq!(disk.writes(), 0, "the clean boot writes nothing");
+    // The kill: the life ends mid-flight — no stop, no marker round —
+    // so the marker still carries the clean stop's flushed verdict.
+    drop(second);
+
+    // The killed life's state ticks flushed a newer artefact over the
+    // clean-stop one: the same seam write the steady tick performs,
+    // landed strictly after the record was written.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut killed_ticks = store.clone();
+    killed_ticks
+        .flush(&lunet_advisory_lock::locks::StateSnapshot::default())
+        .expect("the killed life's tick writes the artefact");
+
+    // The next boot: the marker alone still says clean, but the record
+    // vouches only for the state beneath it. The newer artefact is
+    // unvouched — refused exactly as a crashed boot refuses it: the
+    // artefact is forgotten, never read, and the table rebuilds from
+    // the replica stream.
+    let _ = census_paths();
+    let third =
+        boot_on_disk(&state, Arc::new(disk.clone()), store.clone()).expect("the next boot starts");
+    assert_eq!(
+        third.own_id_bytes(),
+        identity,
+        "the record's identity resume stands"
+    );
+    let dirty_census = census_paths();
+    assert!(
+        dirty_census.contains(&"boot.clean"),
+        "the marker's own verdict is still clean"
+    );
+    assert!(
+        dirty_census.contains(&"boot.state-unvouched"),
+        "the artefact newer than the record is refused"
+    );
+    assert_eq!(
+        store.forgets(),
+        forgets_after_first + 1,
+        "the unvouched artefact is forgotten"
+    );
+    assert_eq!(disk.writes(), 0, "the refusal adds no startup write");
 }
