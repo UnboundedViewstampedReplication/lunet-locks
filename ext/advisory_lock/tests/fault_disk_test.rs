@@ -1,9 +1,9 @@
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use lunet_advisory_lock::spi::{
-    Disk, DiskDirEntry, DiskFile, FileStateStore, StateSnapshot, StateStore, StdDisk,
+    Disk, DiskOp, FileStateStore, ForwardDisk, StateSnapshot, StateStore, StdDisk,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,103 +15,29 @@ enum Fault {
     Read,
 }
 
-struct FaultDisk {
-    inner: StdDisk,
-    fault: Mutex<Option<Fault>>,
+/// The faulting disk: the forwarding disk over the standard one, gated
+/// so the named fault refuses its operation in place — the operation
+/// never reaches the inner disk.
+fn poisoned(fault: Fault) -> Arc<dyn Disk> {
+    Arc::new(ForwardDisk::gated(
+        StdDisk,
+        Arc::new(move |op| check(fault, op)),
+    ))
 }
 
-impl FaultDisk {
-    fn poisoned(fault: Fault) -> Arc<Self> {
-        Arc::new(Self {
-            inner: StdDisk,
-            fault: Mutex::new(Some(fault)),
-        })
-    }
-
-    fn check(&self, fault: Fault, at: &str) -> io::Result<()> {
-        if *self.fault.lock().expect("the fault lock") == Some(fault) {
-            return Err(io::Error::other(format!("FAULT {fault:?} at {at}")));
-        }
-        Ok(())
-    }
-}
-
-impl Disk for FaultDisk {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.create_dir_all(path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_dir_all(path)
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.check(Fault::Rename, "rename")?;
-        self.inner.rename(from, to)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_file(path)
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.check(Fault::Read, "read")?;
-        self.inner.read(path)
-    }
-
-    fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        self.inner.read_to_string(path)
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        self.inner.exists(path)
-    }
-
-    fn file_len(&self, path: &Path) -> io::Result<u64> {
-        self.inner.file_len(path)
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DiskDirEntry>> {
-        self.check(Fault::ReadDir, "read_dir")?;
-        self.inner.read_dir(path)
-    }
-
-    fn sync_path(&self, path: &Path) -> io::Result<()> {
-        self.check(Fault::SyncPath, "sync_path")?;
-        self.inner.sync_path(path)
-    }
-
-    fn open_read(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read(path)
-    }
-
-    fn open_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_write(path)
-    }
-
-    fn open_read_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_append(path)
-    }
-
-    fn open_or_create_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_write(path)
-    }
-
-    fn open_or_create_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_append(path)
-    }
-
-    fn create_new_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.check(Fault::CreateNewWrite, "create_new_write")?;
-        self.inner.create_new_write(path)
-    }
-
-    fn create_new_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.create_new_append(path)
-    }
-
-    fn create_new_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.create_new_read_write(path)
+/// The gate's own verdict: the named fault refuses its operation, every
+/// other operation admits.
+fn check(fault: Fault, op: DiskOp) -> io::Result<()> {
+    match (fault, op) {
+        (Fault::CreateNewWrite, DiskOp::CreateNewWrite)
+        | (Fault::Rename, DiskOp::Rename)
+        | (Fault::SyncPath, DiskOp::SyncPath)
+        | (Fault::ReadDir, DiskOp::ReadDir)
+        | (Fault::Read, DiskOp::Read) => Err(io::Error::other(format!(
+            "FAULT {fault:?} at {}",
+            op.name()
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -132,7 +58,7 @@ fn empty_table() -> StateSnapshot {
 fn a_faulting_stage_refuses_the_flush_and_leaves_nothing() {
     let dir = scratch("stage");
     let marker = dir.join("node");
-    let disk: Arc<dyn Disk> = FaultDisk::poisoned(Fault::CreateNewWrite);
+    let disk: Arc<dyn Disk> = poisoned(Fault::CreateNewWrite);
     let mut store = FileStateStore::new_on(Arc::clone(&disk), &marker);
 
     let error = store
@@ -166,7 +92,7 @@ fn a_faulting_stage_refuses_the_flush_and_leaves_nothing() {
 fn a_faulting_rename_refuses_the_flush_and_removes_the_staging_file() {
     let dir = scratch("rename");
     let marker = dir.join("node");
-    let disk: Arc<dyn Disk> = FaultDisk::poisoned(Fault::Rename);
+    let disk: Arc<dyn Disk> = poisoned(Fault::Rename);
     let mut store = FileStateStore::new_on(Arc::clone(&disk), &marker);
 
     let error = store
@@ -199,7 +125,7 @@ fn a_faulting_rename_refuses_the_flush_and_removes_the_staging_file() {
 fn a_faulting_parent_sync_refuses_the_flush() {
     let dir = scratch("sync");
     let marker = dir.join("node");
-    let disk: Arc<dyn Disk> = FaultDisk::poisoned(Fault::SyncPath);
+    let disk: Arc<dyn Disk> = poisoned(Fault::SyncPath);
     let mut store = FileStateStore::new_on(Arc::clone(&disk), &marker);
 
     let error = store
@@ -220,7 +146,7 @@ fn a_faulting_parent_sync_refuses_the_flush() {
 fn a_faulting_read_dir_is_an_error_not_a_silent_no_state() {
     let dir = scratch("readdir");
     let marker = dir.join("node");
-    let disk: Arc<dyn Disk> = FaultDisk::poisoned(Fault::ReadDir);
+    let disk: Arc<dyn Disk> = poisoned(Fault::ReadDir);
     let mut store = FileStateStore::new_on(Arc::clone(&disk), &marker);
     store.flush(&empty_table()).expect("the flush lands");
 
@@ -243,7 +169,7 @@ fn a_faulting_read_dir_is_an_error_not_a_silent_no_state() {
 fn a_faulting_read_is_an_error_named_whole() {
     let dir = scratch("read");
     let marker = dir.join("node");
-    let disk: Arc<dyn Disk> = FaultDisk::poisoned(Fault::Read);
+    let disk: Arc<dyn Disk> = poisoned(Fault::Read);
     let mut store = FileStateStore::new_on(Arc::clone(&disk), &marker);
     store.flush(&empty_table()).expect("the flush lands");
     let read_store = FileStateStore::new_on(Arc::clone(&disk), &marker);

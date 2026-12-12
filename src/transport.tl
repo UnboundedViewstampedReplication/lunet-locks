@@ -15,6 +15,7 @@ local MEMBERSHIP_FINGERPRINT_HEX_BYTES = 16
 local PEER_HEADER_BYTES = #PEER_MAGIC + 1 + MEMBERSHIP_FINGERPRINT_HEX_BYTES
 
 local cluster_config = require("cluster_config")
+local word_codec = require("word_codec")
 
 local function endpoint_key(host: string, port: integer): string
     return host .. ":" .. tostring(port)
@@ -73,22 +74,6 @@ end
 -- A redirect is deliberately a small fixed-size application packet. It carries
 -- no leader id: every replica maps the supplied era+view to its leader id
 -- through the local replica adapter and the deployment descriptor.
-local function u32_bytes(value: integer): string
-    return string.char(
-        math.floor(value / 16777216) % 256,
-        math.floor(value / 65536) % 256,
-        math.floor(value / 256) % 256,
-        value % 256
-    )
-end
-
-local function parse_u32(bytes: string): integer
-    return (
-        (bytes:byte(1) or 0) * 16777216 + (bytes:byte(2) or 0) * 65536 + (
-            bytes:byte(3) or 0
-        ) * 256 + (bytes:byte(4) or 0)
-    ) as integer
-end
 
 local function encode_not_leader(
     message_id: string, era: integer, view: integer
@@ -102,7 +87,10 @@ local function encode_not_leader(
         view >= 0 and view <= MAX_U32 and view == math.floor(view),
         "transport: invalid redirect view"
     )
-    return FORWARD_NOT_LEADER .. message_id .. u32_bytes(era) .. u32_bytes(view)
+    return FORWARD_NOT_LEADER
+        .. message_id
+        .. word_codec.u32_bytes(era)
+        .. word_codec.u32_bytes(view)
 end
 
 local function decode_not_leader(payload: string): (boolean, string, integer, integer)
@@ -112,8 +100,10 @@ local function decode_not_leader(payload: string): (boolean, string, integer, in
     then
         return false, "", 0, 0
     end
-    local era = parse_u32(payload:sub(2 + MESSAGE_ID_BYTES, 1 + MESSAGE_ID_BYTES + 4))
-    local view = parse_u32(
+    local era = word_codec.parse_u32(
+        payload:sub(2 + MESSAGE_ID_BYTES, 1 + MESSAGE_ID_BYTES + 4)
+    )
+    local view = word_codec.parse_u32(
         payload:sub(2 + MESSAGE_ID_BYTES + 4, 1 + MESSAGE_ID_BYTES + 4 + 4)
     )
     return true, payload:sub(2, 1 + MESSAGE_ID_BYTES), era, view
@@ -151,7 +141,7 @@ local function reincarnation(payload: string): (boolean, integer, string)
     if #payload ~= REINCARNATION_BYTES and #payload ~= REINCARNATION_WITH_OLD_BYTES then
         return false, 0, ""
     end
-    if parse_u32(payload:sub(1, 4)) ~= REINCARNATION_TAG then
+    if word_codec.parse_u32(payload:sub(1, 4)) ~= REINCARNATION_TAG then
         return false, 0, ""
     end
     if payload:byte(21) ~= REINCARNATION_TAG then

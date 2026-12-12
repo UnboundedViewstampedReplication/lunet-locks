@@ -664,3 +664,97 @@ fn a_refused_wal_mount_boots_without_the_artefact() {
         assert_eq!(node.stop(), 0, "the stop is clean");
     }
 }
+
+// The cluster-word composition, pinned across both C-ABI creators: the
+// blocking creator and the AOF creator must compose the SAME u128 from
+// the same four words, or the marker's cluster coordinate refuses the
+// cross-creator resume. A composition that swapped or dropped a limb
+// composes a different u128 and fails the resume below.
+#[test]
+fn the_cluster_words_compose_identically_across_both_creators() {
+    let root = scratch("cluster-words-agreement");
+    let words = [0x0000_0001u32, 0x1234_5678, 0x9abc_def0, 0xdead_beef];
+    let state_text = root.join("a.nonce");
+    let state_text = state_text.to_str().expect("the scratch path is UTF-8");
+    let members = members();
+    let mut out: *mut c_void = std::ptr::null_mut();
+
+    // First life: the blocking creator with every limb non-zero, stopped
+    // clean so the marker records the composed cluster.
+    unsafe {
+        let rc = lunet_lock_node_new(
+            members.len(),
+            members.as_ptr(),
+            1,
+            b"a".as_ptr(),
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            state_text.len(),
+            state_text.as_ptr(),
+            0,
+            b"".as_ptr(),
+            0,
+            &mut out,
+        );
+        assert_eq!(rc, 0, "the first life constructs ({rc})");
+        assert_eq!(lunet_lock_node_stop(out), 0, "the first life stops clean");
+        lunet_lock_node_free(out);
+    }
+
+    // The pin: the AOF creator, given the SAME words, must agree with the
+    // marker the blocking creator left — a clean resume, not a refusal.
+    let aof_dir = root.join("a.aof");
+    let dir_text = aof_dir.to_str().expect("the scratch path is UTF-8");
+    unsafe {
+        out = std::ptr::null_mut();
+        let rc = lunet_lock_node_new_aof(
+            members.len(),
+            members.as_ptr(),
+            1,
+            b"a".as_ptr(),
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            state_text.len(),
+            state_text.as_ptr(),
+            dir_text.len(),
+            dir_text.as_ptr(),
+            0,
+            &mut out,
+        );
+        assert_eq!(
+            rc, 0,
+            "the AOF creator composes the same cluster as the blocking creator ({rc})"
+        );
+        lunet_lock_node_free(out);
+    }
+
+    // The negative control: different words on the same marker are a
+    // different cluster coordinate, and the boot-read gate refuses them
+    // instead of adopting the record.
+    let wrong = [words[0] + 1, words[1], words[2], words[3]];
+    unsafe {
+        out = std::ptr::null_mut();
+        let rc = lunet_lock_node_new(
+            members.len(),
+            members.as_ptr(),
+            1,
+            b"a".as_ptr(),
+            wrong[0],
+            wrong[1],
+            wrong[2],
+            wrong[3],
+            state_text.len(),
+            state_text.as_ptr(),
+            0,
+            b"".as_ptr(),
+            0,
+            &mut out,
+        );
+        assert_ne!(rc, 0, "a different cluster must refuse the resume");
+        assert!(out.is_null(), "no handle escapes a refused resume");
+    }
+}

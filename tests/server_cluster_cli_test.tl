@@ -100,6 +100,48 @@ tested.test(
                 ),
             }
         )
+        -- The u128 range edge and the zero-stripping path, pinned: the
+        -- gate is the cluster validation's own range check, and a padded
+        -- decimal is accepted by stripping its leading zeros.
+        local over_u128 = server_output(
+            with_cluster("340282366920938463463374607431768211456")
+        )
+        tested.assert(
+            {
+                given = "a cluster number one above the u128 ceiling",
+                should = "refuse the value as over-range",
+                expected = "true",
+                actual = tostring(
+                    over_u128:find(
+                        "--cluster must be a non-negative decimal u128", 1, true
+                    ) ~= nil
+                ),
+            }
+        )
+        local at_max = server_output(
+            with_cluster("340282366920938463463374607431768211455")
+        )
+        tested.assert(
+            {
+                given = "the u128 ceiling itself",
+                should = "parse and reach the next missing requirement",
+                expected = "true",
+                actual = tostring(
+                    at_max:find("required options missing", 1, true) ~= nil
+                ),
+            }
+        )
+        local zero_padded = server_output(with_cluster("007"))
+        tested.assert(
+            {
+                given = "a zero-padded cluster number",
+                should = "strip the padding and reach the next missing requirement",
+                expected = "true",
+                actual = tostring(
+                    zero_padded:find("required options missing", 1, true) ~= nil
+                ),
+            }
+        )
     end
 )
 

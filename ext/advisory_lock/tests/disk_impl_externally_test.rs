@@ -1,100 +1,20 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lunet_advisory_lock::locks::Lease;
 use lunet_advisory_lock::spi::{
-    CommitHook, Disk, DiskDirEntry, DiskFile, FileStateStore, NoOpHook, StateSnapshot, StateStore,
-    StdDisk, std_disk,
+    CommitHook, Disk, DiskDirEntry, DiskFile, FileStateStore, ForwardDisk, NoOpHook, StateSnapshot,
+    StateStore, StdDisk, std_disk,
 };
 use uuid::Uuid;
 
-struct SeamDisk {
-    inner: StdDisk,
-}
-
-impl SeamDisk {
-    fn new() -> Self {
-        Self { inner: StdDisk }
-    }
-}
-
-impl Disk for SeamDisk {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.create_dir_all(path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_dir_all(path)
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.inner.rename(from, to)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_file(path)
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.inner.read(path)
-    }
-
-    fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        self.inner.read_to_string(path)
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        self.inner.exists(path)
-    }
-
-    fn file_len(&self, path: &Path) -> io::Result<u64> {
-        self.inner.file_len(path)
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DiskDirEntry>> {
-        self.inner.read_dir(path)
-    }
-
-    fn sync_path(&self, path: &Path) -> io::Result<()> {
-        self.inner.sync_path(path)
-    }
-
-    fn open_read(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read(path)
-    }
-
-    fn open_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_write(path)
-    }
-
-    fn open_read_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_append(path)
-    }
-
-    fn open_or_create_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_write(path)
-    }
-
-    fn open_or_create_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_append(path)
-    }
-
-    fn create_new_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.create_new_write(path)
-    }
-
-    fn create_new_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.create_new_append(path)
-    }
-
-    fn create_new_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.create_new_read_write(path)
-    }
-}
+/// The out-of-crate seam disk: the crate's own forwarding disk over the
+/// standard one, mounted through the seam front door exactly as an
+/// embedder's own implementation would be.
+type SeamDisk = ForwardDisk<StdDisk>;
 
 fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -113,7 +33,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn delegation_behaves_like_the_std_implementation() {
     let dir = scratch("delegation");
-    let disk = SeamDisk::new();
+    let disk: SeamDisk = ForwardDisk::new(StdDisk);
 
     // The create-new shape through the impl, and the file-shaped
     // operations on the handle it hands back.
@@ -176,7 +96,7 @@ fn std_disk_rename_replaces_an_existing_destination() {
 #[test]
 fn the_store_mounts_the_out_of_crate_disk() {
     let dir = scratch("store-mount");
-    let disk: Arc<dyn Disk> = Arc::new(SeamDisk::new());
+    let disk: Arc<dyn Disk> = Arc::new(ForwardDisk::new(StdDisk));
     disk.create_dir_all(&dir).expect("the scratch root creates");
 
     // The store's own injection point takes the out-of-crate

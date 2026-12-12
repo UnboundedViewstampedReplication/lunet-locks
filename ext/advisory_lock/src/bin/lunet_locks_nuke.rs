@@ -313,6 +313,13 @@ fn on_block_state_string(bytes: &[u8], slot: usize, geometry: marker::Geometry) 
     }
 }
 
+/// The superblock path, shared with the marker store itself. Windows has
+/// no store-side superblock (its backend keeps the single-file record),
+/// so the tool carries its own append there.
+#[cfg(not(target_os = "windows"))]
+use lunet_advisory_lock::superblock_path;
+
+#[cfg(target_os = "windows")]
 fn superblock_path(state: &Path) -> PathBuf {
     let mut os = state.as_os_str().to_os_string();
     os.push(".superblock");
@@ -337,5 +344,21 @@ mod tests {
         assert!(parse_identity("00112233445566778899aabbccddee").is_none());
         assert!(parse_identity("00112233445566778899aabbccddeefg").is_none());
         assert!(parse_identity("00000000000000000000000000000000").is_none());
+    }
+
+    // The superblock path is a suffix append (never a replace): it must
+    // agree byte-for-byte with the marker store's own derivation, which
+    // every boot's census and every reset depends on.
+    #[test]
+    fn the_superblock_path_appends_the_suffix_verbatim() {
+        assert_eq!(
+            superblock_path(Path::new("node.nonce")),
+            PathBuf::from("node.nonce.superblock")
+        );
+        // A state path that already carries extensions keeps them.
+        assert_eq!(
+            superblock_path(Path::new("dir/node.nonce")),
+            PathBuf::from("dir/node.nonce.superblock")
+        );
     }
 }

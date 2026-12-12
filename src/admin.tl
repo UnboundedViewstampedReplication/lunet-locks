@@ -58,6 +58,7 @@ end
 
 local cluster_config = require("cluster_config")
 local config = require("config")
+local word_codec = require("word_codec")
 
 local function empty_verb(): Verb
     return {
@@ -162,31 +163,6 @@ local function decode_verb(json: string): (boolean, Verb)
         }
 end
 
-local function u32_bytes(value: integer): string
-    return string.char(
-        math.floor(value / 16777216) % 256,
-        math.floor(value / 65536) % 256,
-        math.floor(value / 256) % 256,
-        value % 256
-    )
-end
-
-local function parse_u32(bytes: string): integer
-    return (
-        (bytes:byte(1) or 0) * 16777216 + (bytes:byte(2) or 0) * 65536 + (
-            bytes:byte(3) or 0
-        ) * 256 + (bytes:byte(4) or 0)
-    ) as integer
-end
-
-local function u16_bytes(value: integer): string
-    return string.char(math.floor(value / 256) % 256, value % 256)
-end
-
-local function parse_u16(bytes: string): integer
-    return ((bytes:byte(1) or 0) * 256 + (bytes:byte(2) or 0)) as integer
-end
-
 -- The ADMIN peer payload for a join: direction byte, join kind, transport
 -- u32, system u16, identity's sixteen big-endian bytes, and the
 -- length-delimited name and endpoint peers add to their addressing tables.
@@ -203,12 +179,12 @@ local function encode_join(
     assert(#name <= 65535 and #endpoint <= 65535, "admin: member field too long")
     return ADMIN_DIRECTION
         .. JOIN_KIND
-        .. u32_bytes(id)
-        .. u16_bytes(system)
+        .. word_codec.u32_bytes(id)
+        .. word_codec.u16_bytes(system)
         .. cluster_config.identity_bytes(identity)
-        .. u16_bytes(#name)
+        .. word_codec.u16_bytes(#name)
         .. name
-        .. u16_bytes(#endpoint)
+        .. word_codec.u16_bytes(#endpoint)
         .. endpoint
 end
 
@@ -216,7 +192,7 @@ end
 -- whose addressing rows the peers remove.
 local function encode_leave(id: integer): string
     assert(valid_member_id(tostring(id)), "admin: invalid leave member")
-    return ADMIN_DIRECTION .. LEAVE_KIND .. u32_bytes(id)
+    return ADMIN_DIRECTION .. LEAVE_KIND .. word_codec.u32_bytes(id)
 end
 
 -- Decodes an application payload that carries the ADMIN direction byte.
@@ -232,15 +208,17 @@ local function decode_change(payload: string): (boolean, MemberChange)
         if #rest < 4 + 2 + 16 + 2 then
             return false, nothing
         end
-        local id = parse_u32(rest:sub(1, 4))
-        local system = parse_u16(rest:sub(5, 6))
+        local id = word_codec.parse_u32(rest:sub(1, 4))
+        local system = word_codec.parse_u16(rest:sub(5, 6))
         local identity = cluster_config.identity_text(rest:sub(7, 22))
-        local name_len = parse_u16(rest:sub(23, 24))
+        local name_len = word_codec.parse_u16(rest:sub(23, 24))
         if #rest < 4 + 2 + 16 + 2 + name_len + 2 then
             return false, nothing
         end
         local name = rest:sub(25, 24 + name_len)
-        local endpoint_len = parse_u16(rest:sub(25 + name_len, 26 + name_len))
+        local endpoint_len = word_codec.parse_u16(
+            rest:sub(25 + name_len, 26 + name_len)
+        )
         if #rest < 4 + 2 + 16 + 2 + name_len + 2 + endpoint_len then
             return false, nothing
         end
@@ -272,7 +250,7 @@ local function decode_change(payload: string): (boolean, MemberChange)
         if #rest ~= 4 then
             return false, nothing
         end
-        local id = parse_u32(rest)
+        local id = word_codec.parse_u32(rest)
         if not valid_member_id(tostring(id)) then
             return false, nothing
         end
@@ -289,13 +267,35 @@ local function decode_change(payload: string): (boolean, MemberChange)
     return false, nothing
 end
 
+-- The one acknowledgment line shape: the action, the verb's id, the
+-- acceptance, and an optional refusal reason. Every acknowledgment the
+-- leader answers with — accepted, deadline-refused, floor-refused — is
+-- this line with its own fields; the dedup cache replays the exact
+-- bytes.
+local function ack_line(
+    action: string, id: integer, accepted: boolean, reason: string
+): string
+    assert(valid_action(action), "admin: invalid ack action")
+    local reason_field = ""
+    if reason ~= "" then
+        reason_field = ',"reason":"' .. reason .. '"'
+    end
+    return '{"action":"'
+        .. action
+        .. '","id":'
+        .. tostring(id)
+        .. ',"accepted":'
+        .. tostring(accepted)
+        .. reason_field
+        .. "}"
+end
+
 -- The acknowledgment line the leader answers an accepted admin verb with.
 -- The reconfiguration is proposed at that point; the era advances at the
 -- establishing operation's commit, which the client observes through the
 -- replica's status.
 local function encode_ack(action: string, id: integer): string
-    assert(valid_action(action), "admin: invalid ack action")
-    return '{"action":"' .. action .. '","id":' .. tostring(id) .. ',"accepted":true}'
+    return ack_line(action, id, true, "")
 end
 
 -- The honest acknowledgment for a verb whose establishing commit did not
@@ -304,12 +304,7 @@ end
 -- message_id; duplicates of the timed-out one replay this exact line from
 -- the dedup cache, truthfully.
 local function encode_deadline_ack(action: string, id: integer): string
-    assert(valid_action(action), "admin: invalid ack action")
-    return '{"action":"'
-        .. action
-        .. '","id":'
-        .. tostring(id)
-        .. ',"accepted":false,"reason":"deadline"}'
+    return ack_line(action, id, false, "deadline")
 end
 
 -- The acknowledgment for a verb the leader refused at admission -- the
@@ -319,12 +314,7 @@ end
 -- the verb replay this exact line from the dedup cache like every settled
 -- outcome.
 local function encode_refused_ack(action: string, id: integer): string
-    assert(valid_action(action), "admin: invalid ack action")
-    return '{"action":"'
-        .. action
-        .. '","id":'
-        .. tostring(id)
-        .. ',"accepted":false,"reason":"voting-floor"}'
+    return ack_line(action, id, false, "voting-floor")
 end
 
 -- The verb dedup cache: correlates a driven verb by its message_id so the

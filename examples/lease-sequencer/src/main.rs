@@ -112,14 +112,61 @@ struct Conn {
     pending: Option<TcpPending>,
 }
 
+/// The host's addressing table: the bidirectional map between the
+/// deployment's transport rows and the members' opaque identities. The
+/// two directions are one table, kept in step by [`Addressing::bind`]
+/// and the reincarnation [`Addressing::remap`]; nothing else writes
+/// them.
+#[derive(Default)]
+struct Addressing {
+    identity_by_transport: HashMap<u32, NodeId>,
+    transport_by_identity: HashMap<NodeId, u32>,
+}
+
+impl Addressing {
+    /// Bind a transport row to a member's identity, in both directions.
+    fn bind(&mut self, transport: u32, identity: NodeId) {
+        self.identity_by_transport.insert(transport, identity);
+        self.transport_by_identity.insert(identity, transport);
+    }
+
+    /// The reincarnation remap: the old identity loses the box's
+    /// transport slot, the new one takes it, and the reverse table
+    /// follows, so routing and leader lookup see the replacement
+    /// identity alone.
+    fn remap(&mut self, transport: u32, old: NodeId, new: NodeId) {
+        self.transport_by_identity.remove(&old);
+        if let Some(previous) = self.identity_by_transport.insert(transport, new)
+            && previous != new
+        {
+            self.transport_by_identity.remove(&previous);
+        }
+        self.transport_by_identity.insert(new, transport);
+    }
+
+    /// The member identity bound to a transport row.
+    fn identity_for(&self, transport: u32) -> Option<NodeId> {
+        self.identity_by_transport.get(&transport).copied()
+    }
+
+    /// The transport row bound to a member identity.
+    fn transport_for(&self, identity: NodeId) -> Option<u32> {
+        self.transport_by_identity.get(&identity).copied()
+    }
+
+    /// Whether the table can address a member identity.
+    fn knows_identity(&self, identity: NodeId) -> bool {
+        self.transport_by_identity.contains_key(&identity)
+    }
+}
+
 struct Host {
     node: Node,
     sock: UdpSocket,
     listener: TcpListener,
     peers: HashMap<u32, SocketAddr>,
     addr_to_id: HashMap<SocketAddr, u32>,
-    identity_by_transport: HashMap<u32, NodeId>,
-    transport_by_identity: HashMap<NodeId, u32>,
+    addressing: Addressing,
     fingerprint: String,
     own_id: u32,
     heartbeat_ms: u64,
@@ -567,16 +614,16 @@ impl Host {
     fn leader_transport(&self, status: &lunet_advisory_lock::NodeStatus) -> u32 {
         status
             .leader
-            .and_then(|leader| self.transport_by_identity.get(&leader).copied())
+            .and_then(|leader| self.addressing.transport_for(leader))
             .unwrap_or(LEADER_UNKNOWN)
     }
 
     fn identity_for_transport(&self, transport: u32) -> Option<NodeId> {
-        self.identity_by_transport.get(&transport).copied()
+        self.addressing.identity_for(transport)
     }
 
     fn transport_for_identity(&self, identity: NodeId) -> Option<u32> {
-        self.transport_by_identity.get(&identity).copied()
+        self.addressing.transport_for(identity)
     }
 
     fn suspect(&mut self, now: u64, why: &str) {
@@ -991,7 +1038,7 @@ impl Host {
                     self.frontier_slot = out.slot;
                 }
                 invariant!(
-                    self.transport_by_identity.contains_key(&out.to),
+                    self.addressing.knows_identity(out.to),
                     "cannot address replica (to={} kind={} era={} view={} slot={} len={}); \
                      datagram dropped",
                     out.to,
@@ -1696,8 +1743,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
 
     let mut peers: HashMap<u32, SocketAddr> = HashMap::new();
     let mut addr_to_id: HashMap<SocketAddr, u32> = HashMap::new();
-    let mut identity_by_transport: HashMap<u32, NodeId> = HashMap::new();
-    let mut transport_by_identity: HashMap<NodeId, u32> = HashMap::new();
+    let mut addressing = Addressing::default();
     for descriptor in nodes {
         if let Ok(mut addrs) = descriptor.endpoint.to_socket_addrs()
             && let Some(addr) = addrs.next()
@@ -1714,8 +1760,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         } else {
             NodeId::new(descriptor.identity)
         };
-        identity_by_transport.insert(descriptor.id, identity);
-        transport_by_identity.insert(identity, descriptor.id);
+        addressing.bind(descriptor.id, identity);
     }
 
     let rank = nodes
@@ -1781,8 +1826,7 @@ fn serve(options: &Options, nodes: &[ClusterNode], lifecycle: &Lifecycle) -> Ser
         listener,
         peers,
         addr_to_id,
-        identity_by_transport,
-        transport_by_identity,
+        addressing,
         fingerprint,
         own_id: own_desc_id,
         heartbeat_ms: options.heartbeat_ms,
@@ -2199,17 +2243,11 @@ fn handle_packet(
             && incarnation_replaces(old, new)
         {
             // The remap (the host's obligation on the announcement): the
-            // old identity loses the box's transport slot, the new one
-            // takes it, and the reverse table follows so routing and
-            // leader lookup see the replacement identity alone.
+            // addressing table moves the box's transport slot from the
+            // old identity to the new one, so routing and leader lookup
+            // see the replacement identity alone.
             let (old, new) = (NodeId::from(old), NodeId::from(new));
-            host.transport_by_identity.remove(&old);
-            if let Some(previous) = host.identity_by_transport.insert(replica, new)
-                && previous != new
-            {
-                host.transport_by_identity.remove(&previous);
-            }
-            host.transport_by_identity.insert(new, replica);
+            host.addressing.remap(replica, old, new);
             let status = host.node.status();
             info!(
                 ts = millis(),
@@ -2659,13 +2697,10 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
     // The reconfigure's member is the opaque 128-bit identity and the
     // sysadmin's system identifier, both named by the caller's line —
     // never guessed from the transport id.
-    let Some(identity) = value["identity"].as_str().and_then(|text| {
-        if let Some(hex) = text.strip_prefix("0x") {
-            u128::from_str_radix(hex, 16).ok()
-        } else {
-            text.parse::<u128>().ok()
-        }
-    }) else {
+    let Some(identity) = value["identity"]
+        .as_str()
+        .and_then(lunet_advisory_lock::parse_identity_text)
+    else {
         client_reply(
             host,
             index,
@@ -2809,5 +2844,129 @@ mod voting_minimum_tests {
     #[test]
     fn a_singleton_descriptor_is_refused() {
         assert!(check_voting_minimum(&[]).is_err());
+    }
+}
+
+// The addressing table's remap, pinned at unit level: the transport
+// slot moves to the replacement identity, the old identity loses its
+// reverse row, and a second remap on the same slot retires the first
+// replacement. The datagram handler's remap call rides this operation
+// directly.
+#[cfg(test)]
+mod addressing_tests {
+    use super::{Addressing, NodeId};
+
+    fn table(bindings: &[(u32, u128)]) -> Addressing {
+        let mut addressing = Addressing::default();
+        for (transport, identity) in bindings {
+            addressing.bind(*transport, NodeId::from(*identity));
+        }
+        addressing
+    }
+
+    #[test]
+    fn the_remap_moves_the_transport_slot_to_the_replacement() {
+        let mut addressing = table(&[(1, 0xaa11), (2, 0xbb22)]);
+        addressing.remap(1, NodeId::from(0xaa11), NodeId::from(0xcc33));
+        assert_eq!(
+            addressing.identity_for(1),
+            Some(NodeId::from(0xcc33)),
+            "the slot names the replacement identity"
+        );
+        assert_eq!(
+            addressing.transport_for(NodeId::from(0xaa11)),
+            None,
+            "the old identity loses its reverse row"
+        );
+        assert_eq!(addressing.transport_for(NodeId::from(0xcc33)), Some(1));
+        assert_eq!(
+            addressing.identity_for(2),
+            Some(NodeId::from(0xbb22)),
+            "the untouched rows stay bound"
+        );
+    }
+
+    #[test]
+    fn a_second_remap_on_the_same_slot_retires_the_first_replacement() {
+        let mut addressing = table(&[(1, 0xaa11)]);
+        addressing.remap(1, NodeId::from(0xaa11), NodeId::from(0xbb22));
+        addressing.remap(1, NodeId::from(0xbb22), NodeId::from(0xcc33));
+        assert_eq!(addressing.identity_for(1), Some(NodeId::from(0xcc33)));
+        assert_eq!(addressing.transport_for(NodeId::from(0xbb22)), None);
+        assert_eq!(addressing.transport_for(NodeId::from(0xaa11)), None);
+    }
+
+    #[test]
+    fn the_remap_to_the_bound_identity_is_a_no_op() {
+        let mut addressing = table(&[(1, 0xaa11)]);
+        addressing.remap(1, NodeId::from(0xaa11), NodeId::from(0xaa11));
+        assert_eq!(addressing.identity_for(1), Some(NodeId::from(0xaa11)));
+        assert_eq!(addressing.transport_for(NodeId::from(0xaa11)), Some(1));
+    }
+}
+
+// The datagram frame that triggers the dual-map remap, pinned: the exact
+// offsets `reincarnation_pair` reads (tag 13 in the 20-byte VRR header,
+// the mirrored body discriminant at byte 20, the present flag at 23, the
+// old identity at 24..40, the new at 40..56) and every refusal. The
+// remap block's behaviour stands on this parse; a fold of the two
+// in-tree frame readers must keep these verdicts.
+#[cfg(test)]
+mod transport_frame_tests {
+    fn frame(old: Option<u128>, new: u128) -> Vec<u8> {
+        let mut bytes = vec![0u8; 72];
+        bytes[0..4].copy_from_slice(&13u32.to_be_bytes());
+        bytes[4..8].copy_from_slice(&7u32.to_be_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_be_bytes());
+        bytes[12..20].copy_from_slice(&11u64.to_be_bytes());
+        bytes[20] = 13;
+        bytes[21..23].copy_from_slice(&3u16.to_be_bytes());
+        bytes[23] = u8::from(old.is_some());
+        if let Some(old) = old {
+            bytes[24..40].copy_from_slice(&old.to_be_bytes());
+        }
+        bytes[40..56].copy_from_slice(&new.to_be_bytes());
+        bytes[56..64].copy_from_slice(&9u64.to_be_bytes());
+        bytes[64..72].copy_from_slice(&8u64.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn a_full_frame_carries_the_old_and_new_identities() {
+        let (old, new) = super::transport::reincarnation_pair(&frame(Some(0xaa11), 0xbb22))
+            .expect("the full frame parses");
+        assert_eq!(old, 0xaa11);
+        assert_eq!(new, 0xbb22);
+    }
+
+    #[test]
+    fn a_frame_without_the_old_identity_refuses() {
+        // The pair remap needs the old identity; a 56-byte frame (no old
+        // identity) is not a pair announcement.
+        let mut bytes = frame(Some(1), 2);
+        bytes.truncate(56);
+        bytes[23] = 0;
+        assert!(super::transport::reincarnation_pair(&bytes).is_none());
+    }
+
+    #[test]
+    fn a_wrong_tag_or_discriminant_or_absent_old_refuses() {
+        let mut wrong_tag = frame(Some(1), 2);
+        wrong_tag[0..4].copy_from_slice(&12u32.to_be_bytes());
+        assert!(super::transport::reincarnation_pair(&wrong_tag).is_none());
+
+        let mut wrong_discriminant = frame(Some(1), 2);
+        wrong_discriminant[20] = 12;
+        assert!(super::transport::reincarnation_pair(&wrong_discriminant).is_none());
+
+        // The present flag must say the old identity is there for a
+        // 72-byte frame.
+        let mut absent_old = frame(Some(1), 2);
+        absent_old[23] = 0;
+        assert!(super::transport::reincarnation_pair(&absent_old).is_none());
+
+        let mut short = frame(Some(1), 2);
+        short.truncate(71);
+        assert!(super::transport::reincarnation_pair(&short).is_none());
     }
 }

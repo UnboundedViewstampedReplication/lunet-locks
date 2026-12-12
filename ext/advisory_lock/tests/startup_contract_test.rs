@@ -9,110 +9,36 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lunet_advisory_lock::spi::{
-    CommitHook, Disk, DiskDirEntry, DiskFile, FileStateStore, LifecycleStore, StateStore, StdDisk,
+    CommitHook, Disk, FileStateStore, ForwardDisk, LifecycleStore, StateStore, StdDisk,
 };
+use lunet_advisory_lock::superblock_path;
 use lunet_advisory_lock::{CONFIG, Node, OK, PRIMARY_TIMEOUT_MS, census_paths};
 use vrr::ids::Slot;
 use vrr::lifecycle::{CopyState, Marker, SuperblockCopies};
 
 const CLUSTER: u128 = 0;
 const SYSTEM: u16 = 1;
-const MEMBERS: &str = concat!("1:1:a", "\0", "2:2:b", "\0", "3:3:c");
+const MEMBERS: &str = concat!("1:1:1:a", "\0", "2:2:2:b", "\0", "3:3:3:c");
 
-#[derive(Clone)]
-struct CountingDisk {
-    inner: StdDisk,
-    writes: Arc<Mutex<Vec<PathBuf>>>,
+/// The suite's staging-write tape: every `create_new_*` call the
+/// forwarding disk stages lands here, in arrival order.
+type WriteTape = Arc<Mutex<Vec<PathBuf>>>;
+
+/// The suite's observing disk: the forwarding disk over the standard
+/// one, recording the three staging creates on the shared tape.
+fn counting_disk(tape: &WriteTape) -> ForwardDisk<StdDisk> {
+    let sink = Arc::clone(tape);
+    ForwardDisk::recording_creates(
+        StdDisk,
+        Arc::new(move |path| {
+            sink.lock().unwrap().push(path.to_path_buf());
+        }),
+    )
 }
 
-impl CountingDisk {
-    fn new() -> Self {
-        Self {
-            inner: StdDisk,
-            writes: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    fn writes(&self) -> usize {
-        self.writes.lock().unwrap().len()
-    }
-}
-
-impl Disk for CountingDisk {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.create_dir_all(path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_dir_all(path)
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.inner.rename(from, to)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_file(path)
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.inner.read(path)
-    }
-
-    fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        self.inner.read_to_string(path)
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        self.inner.exists(path)
-    }
-
-    fn file_len(&self, path: &Path) -> io::Result<u64> {
-        self.inner.file_len(path)
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DiskDirEntry>> {
-        self.inner.read_dir(path)
-    }
-
-    fn sync_path(&self, path: &Path) -> io::Result<()> {
-        self.inner.sync_path(path)
-    }
-
-    fn open_read(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read(path)
-    }
-
-    fn open_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_write(path)
-    }
-
-    fn open_read_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_read_append(path)
-    }
-
-    fn open_or_create_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_write(path)
-    }
-
-    fn open_or_create_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.inner.open_or_create_append(path)
-    }
-
-    fn create_new_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.writes.lock().unwrap().push(path.to_path_buf());
-        self.inner.create_new_write(path)
-    }
-
-    fn create_new_append(&self, path: &Path) -> io::Result<DiskFile> {
-        self.writes.lock().unwrap().push(path.to_path_buf());
-        self.inner.create_new_append(path)
-    }
-
-    fn create_new_read_write(&self, path: &Path) -> io::Result<DiskFile> {
-        self.writes.lock().unwrap().push(path.to_path_buf());
-        self.inner.create_new_read_write(path)
-    }
+/// The tape's own length: the count of staged creates.
+fn writes(tape: &WriteTape) -> usize {
+    tape.lock().unwrap().len()
 }
 
 #[derive(Clone)]
@@ -264,12 +190,18 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn boot(
+/// The seams' open, stated once: this suite's members buffer, own name
+/// and cluster are constants, the journal is off, and the no-op commit
+/// hook is the suite's own. The fence decides the fenced boot against
+/// the boot on the disk's own record.
+fn open_node(
     state: &Path,
     disk: Arc<dyn Disk>,
-    fence: CountingFence,
     store: CountingStore,
+    fence: Option<CountingFence>,
 ) -> Result<Node, i32> {
+    let fence = fence
+        .map(|fence| Box::new(fence) as Box<dyn LifecycleStore<Error = io::Error> + Send + Sync>);
     Node::open_with_seams(
         MEMBERS,
         "a",
@@ -281,14 +213,8 @@ fn boot(
         disk,
         Box::new(store),
         Arc::new(Mutex::new(NoOpHook)),
-        Some(Box::new(fence)),
+        fence,
     )
-}
-
-fn superblock_path(state: &Path) -> PathBuf {
-    let mut path = state.as_os_str().to_os_string();
-    path.push(".superblock");
-    PathBuf::from(path)
 }
 
 fn view_record(state: &Path) -> (u32, u32) {
@@ -302,29 +228,28 @@ fn view_record(state: &Path) -> (u32, u32) {
     )
 }
 
+/// The fenced boot: the mounted fence carries the marker verdicts.
+fn boot(
+    state: &Path,
+    disk: Arc<dyn Disk>,
+    fence: CountingFence,
+    store: CountingStore,
+) -> Result<Node, i32> {
+    open_node(state, disk, store, Some(fence))
+}
+
 /// The boot over the disk's own marker record (no mounted fence), so
 /// the gate's freshness law sees the record file the clean stop wrote.
 fn boot_on_disk(state: &Path, disk: Arc<dyn Disk>, store: CountingStore) -> Result<Node, i32> {
-    Node::open_with_seams(
-        MEMBERS,
-        "a",
-        CLUSTER,
-        state.to_str().expect("the state path is UTF-8"),
-        None,
-        0,
-        PRIMARY_TIMEOUT_MS,
-        disk,
-        Box::new(store),
-        Arc::new(Mutex::new(NoOpHook)),
-        None,
-    )
+    open_node(state, disk, store, None)
 }
 
 #[test]
 fn two_dirty_boots_mint_distinct_128_bit_identities_without_marker_writes() {
     let dir = scratch("dirty");
     let state = dir.join("state");
-    let disk = CountingDisk::new();
+    let tape = WriteTape::default();
+    let disk = counting_disk(&tape);
     let mut fence = CountingFence::new();
     fence.save(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff, Marker::Joining);
     let mut first = boot(
@@ -345,7 +270,7 @@ fn two_dirty_boots_mint_distinct_128_bit_identities_without_marker_writes() {
     let second_identity = u128::from_be_bytes(second.own_id_bytes());
     assert!(first_identity != 0 && second_identity != 0);
     assert_ne!(first_identity, second_identity, "each dirty life is fresh");
-    assert_eq!(disk.writes(), 0, "dirty boots perform no marker writes");
+    assert_eq!(writes(&tape), 0, "dirty boots perform no marker writes");
     assert_eq!(fence.commits(), 0, "dirty boots perform no marker commits");
     assert!(
         first.next_output().is_none(),
@@ -361,7 +286,8 @@ fn two_dirty_boots_mint_distinct_128_bit_identities_without_marker_writes() {
 fn clean_boot_reuses_identity_era_and_view_without_startup_writes() {
     let dir = scratch("clean");
     let state = dir.join("state");
-    let disk = CountingDisk::new();
+    let tape = WriteTape::default();
+    let disk = counting_disk(&tape);
     let mut fence = CountingFence::new();
     fence.save(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff, Marker::Stopped);
     let identity = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff_u128;
@@ -373,7 +299,7 @@ fn clean_boot_reuses_identity_era_and_view_without_startup_writes() {
     )
     .expect("the clean boot succeeds");
     assert_eq!(node.own_id_bytes(), identity.to_be_bytes());
-    assert_eq!(disk.writes(), 0, "clean boot performs no disk writes");
+    assert_eq!(writes(&tape), 0, "clean boot performs no disk writes");
     assert_eq!(fence.commits(), 0, "clean boot performs no marker commits");
     assert_eq!(
         node.force_view(node.status().era, 7),
@@ -392,7 +318,8 @@ fn wrong_cluster_and_wrong_system_refuse_before_any_protocol_output() {
         ("system", CLUSTER, SYSTEM + 1),
     ] {
         let state = dir.join(name);
-        let disk = CountingDisk::new();
+        let tape = WriteTape::default();
+        let disk = counting_disk(&tape);
         let record = tbio::marker::NodeIdentity::new(identity.to_be_bytes());
         tbio::marker::write(
             &superblock_path(&state),
@@ -401,18 +328,11 @@ fn wrong_cluster_and_wrong_system_refuse_before_any_protocol_output() {
             tbio::marker::MarkerState::Flushed,
         )
         .expect("the seed record writes");
-        let writes_before = disk.writes();
-        let error = match Node::open_with_seams(
-            MEMBERS,
-            "a",
-            CLUSTER,
-            state.to_str().expect("the state path is UTF-8"),
-            None,
-            0,
-            PRIMARY_TIMEOUT_MS,
+        let writes_before = writes(&tape);
+        let error = match open_node(
+            &state,
             Arc::new(disk.clone()),
-            Box::new(CountingStore::new(&state)),
-            Arc::new(Mutex::new(NoOpHook)),
+            CountingStore::new(&state),
             None,
         ) {
             Ok(_) => panic!("a foreign record refuses boot"),
@@ -423,7 +343,7 @@ fn wrong_cluster_and_wrong_system_refuse_before_any_protocol_output() {
             "the {name} mismatch is a configuration refusal"
         );
         assert_eq!(
-            disk.writes(),
+            writes(&tape),
             writes_before,
             "the refused boot writes nothing"
         );
@@ -448,15 +368,16 @@ fn wrong_cluster_and_wrong_system_refuse_before_any_protocol_output() {
 fn clean_stop_writes_the_record_and_flushes_the_lock_table() {
     let dir = scratch("stop");
     let state = dir.join("state");
-    let disk = CountingDisk::new();
+    let tape = WriteTape::default();
+    let disk = counting_disk(&tape);
     let fence = CountingFence::new();
     let store = CountingStore::new(&state);
     let mut node =
         boot(&state, Arc::new(disk.clone()), fence.clone(), store.clone()).expect("the node boots");
     let identity = node.own_id_bytes();
     let ballot = node.status();
-    assert_eq!(disk.writes(), 0, "startup writes nothing");
-    disk.writes.lock().unwrap().clear();
+    assert_eq!(writes(&tape), 0, "startup writes nothing");
+    tape.lock().unwrap().clear();
     fence.tape.lock().unwrap().clear();
     assert_eq!(node.stop(), OK);
     assert_eq!(store.flushes(), 1, "clean stop flushes the lock table once");
@@ -550,7 +471,8 @@ fn a_stopped_life_reopens_clean_and_a_crashed_life_mints_again() {
 fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
     let dir = scratch("artefact-freshness");
     let state = dir.join("state");
-    let disk = CountingDisk::new();
+    let tape = WriteTape::default();
+    let disk = counting_disk(&tape);
     let store = CountingStore::new(&state);
     // Life one: the first life stops cleanly, so the marker record and
     // the state artefact it vouches for land beside each other — the
@@ -565,7 +487,7 @@ fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
     // yet), so it forgot the artefact once; every later count is
     // against that baseline.
     let forgets_after_first = store.forgets();
-    disk.writes.lock().unwrap().clear();
+    tape.lock().unwrap().clear();
 
     // The clean restart: the record vouches for the artefact beneath
     // it, so the boot resumes the recorded identity and era/view and
@@ -590,7 +512,7 @@ fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
         forgets_after_first,
         "the clean boot forgets nothing"
     );
-    assert_eq!(disk.writes(), 0, "the clean boot writes nothing");
+    assert_eq!(writes(&tape), 0, "the clean boot writes nothing");
     // The kill: the life ends mid-flight — no stop, no marker round —
     // so the marker still carries the clean stop's flushed verdict.
     drop(second);
@@ -631,5 +553,114 @@ fn the_next_boot_refuses_a_state_artefact_newer_than_the_record() {
         forgets_after_first + 1,
         "the unvouched artefact is forgotten"
     );
-    assert_eq!(disk.writes(), 0, "the refusal adds no startup write");
+    assert_eq!(writes(&tape), 0, "the refusal adds no startup write");
+}
+
+// The counting disk is the suite's observing seam: every method must
+// forward to the standard disk unchanged, and only the three create_new_*
+// calls record a write. A fold of the hand-forwarded impls into one
+// forwarding shape must keep both facts.
+#[test]
+fn the_counting_disk_forwards_faithfully_and_counts_only_creates() {
+    let dir = scratch("counting-disk-faithful");
+    let tape = WriteTape::default();
+    let counting = counting_disk(&tape);
+    let file = dir.join("payload.txt");
+
+    // The recording: only the create_new_* family lands on the tape.
+    assert_eq!(writes(&tape), 0, "a fresh counting disk is empty");
+    let mut handle = counting
+        .create_new_write(&file)
+        .expect("the counting disk creates");
+    handle.write_all(b"payload").expect("the write lands");
+    handle.flush().expect("the flush lands");
+    handle.sync_all().expect("the sync lands");
+    drop(handle);
+    assert_eq!(writes(&tape), 1, "exactly one create is recorded");
+    counting
+        .open_or_create_write(&file)
+        .expect("the open-or-create path forwards")
+        .write_all(b"!")
+        .expect("the append lands");
+    assert_eq!(
+        writes(&tape),
+        1,
+        "an open-or-create is not a create: the tape records creates only"
+    );
+
+    // The faithfulness: every forwarded method answers as the standard
+    // disk does, on the same tree.
+    let plain = StdDisk;
+    assert_eq!(counting.exists(&file), plain.exists(&file));
+    assert_eq!(
+        counting.read(&file).expect("the counting disk reads"),
+        plain.read(&file).expect("the standard disk reads"),
+        "the forwarded read returns the standard disk's bytes"
+    );
+    assert_eq!(
+        counting.read_to_string(&file).unwrap(),
+        plain.read_to_string(&file).unwrap(),
+        "the forwarded read_to_string agrees"
+    );
+    assert_eq!(
+        counting.file_len(&file).expect("the length forwards"),
+        plain.file_len(&file).expect("the standard length"),
+    );
+    counting
+        .create_dir_all(&dir.join("nested/inner"))
+        .expect("the mkdir forwards");
+    assert!(plain.exists(&dir.join("nested/inner")));
+    let entries = counting.read_dir(&dir).expect("the read_dir forwards");
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.path().file_name().map(|name| name == "payload.txt") == Some(true)),
+        "the forwarded read_dir sees the file"
+    );
+    counting
+        .rename(&file, &dir.join("renamed.txt"))
+        .expect("the rename forwards");
+    assert!(!plain.exists(&file), "the rename moved the file");
+    assert!(plain.exists(&dir.join("renamed.txt")));
+    counting
+        .remove_file(&dir.join("renamed.txt"))
+        .expect("the remove forwards");
+    assert!(!plain.exists(&dir.join("renamed.txt")));
+    counting
+        .remove_dir_all(&dir.join("nested"))
+        .expect("the rmdir forwards");
+    assert!(!plain.exists(&dir.join("nested")));
+    counting.sync_path(&dir).expect("the path sync forwards");
+    // The open_* family must hand back the standard disk's refusals too:
+    // an absent file's open is an error, exactly as the plain disk answers.
+    assert!(counting.open_read(&dir.join("absent.txt")).is_err());
+}
+
+// The seams' own-name grammar: the own member is matched BY NAME across
+// the membership buffer, and the short grammar's identity mint supplies
+// the node's opaque id. A seam-carrier fold that transposes the
+// members/own arguments breaks this pin.
+#[test]
+fn the_seams_bind_the_own_member_by_name() {
+    let dir = scratch("own-name-bind");
+    let state = dir.join("b.marker");
+    let node = Node::open_with_seams(
+        MEMBERS,
+        "b",
+        CLUSTER,
+        state.to_str().expect("the state path is UTF-8"),
+        None,
+        0,
+        PRIMARY_TIMEOUT_MS,
+        Arc::new(ForwardDisk::new(StdDisk)),
+        Box::new(FileStateStore::new(&state)),
+        Arc::new(Mutex::new(NoOpHook)),
+        None,
+    )
+    .expect("the node boots on its own name");
+    assert_eq!(
+        node.own_id().0,
+        2,
+        "the short grammar mints the own member's identity from its transport row"
+    );
 }

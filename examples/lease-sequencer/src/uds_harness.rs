@@ -1,7 +1,7 @@
 use crate::client_gate::{self, Mode};
 use crate::embedded_client::{Action, Config as ContenderConfig, Contender};
 use crate::timeouts::{self, Rng};
-use lunet_advisory_lock::{NOT_LEADER, Node, OK};
+use lunet_advisory_lock::{NOT_LEADER, Node, NodeStatus, OK};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -48,6 +48,24 @@ fn hex(bytes: &[u8]) -> String {
 /// opaque identities coincide by construction (clean boots only).
 fn member_identity(transport: u32) -> NodeId {
     NodeId::from(u128::from(transport))
+}
+
+/// The ballot's own-leader predicate, stated once: the status names THIS
+/// member as the leader under the harness's identity mint. Every
+/// leader-dependent step — the forward, the timeout watch, the
+/// heartbeat, the election wait, the commit stamp — asks this one
+/// question.
+fn own_leader(status: &NodeStatus, own_id: u32) -> bool {
+    status.leader == Some(member_identity(own_id))
+}
+
+/// The leader's log spelling: the leader's identity, "-" when the
+/// ballot names no leader. The note lines' one format.
+fn leader_text(status: &NodeStatus) -> String {
+    status
+        .leader
+        .map(|leader| leader.to_string())
+        .unwrap_or_else(|| "-".to_string())
 }
 
 fn header_fields(front: &[u8]) -> Option<(u32, u32, u32, u64)> {
@@ -486,7 +504,7 @@ impl NodeHost {
                 if rc == NOT_LEADER
                     && let Some(mid) = mid
                     && let Some(leader) = status.leader
-                    && leader != member_identity(self.own_id)
+                    && !own_leader(&status, self.own_id)
                     && let Some(leader_transport) = u32::try_from(leader.0).ok()
                 {
                     let mut payload = vec![FORWARD_REQUEST];
@@ -525,10 +543,7 @@ impl NodeHost {
             let status = self.node.status();
             self.note(&format!(
                 "timeout-wait leader={} next_wait={wait}",
-                status
-                    .leader
-                    .map(|leader| leader.to_string())
-                    .unwrap_or_else(|| "-".to_string())
+                leader_text(&status)
             ));
         }
     }
@@ -538,7 +553,7 @@ impl NodeHost {
         if status.config_era != status.era {
             return;
         }
-        if status.leader == Some(member_identity(self.own_id)) || status.leader.is_none() {
+        if own_leader(&status, self.own_id) || status.leader.is_none() {
             return;
         }
         // The watch key's second word is the leader's transport id under the
@@ -567,10 +582,7 @@ impl NodeHost {
             "leader-timeout-detect node={} era={} leader={} silence={silence} deadline={} addr=uds",
             self.own_name,
             status.config_era,
-            status
-                .leader
-                .map(|leader| leader.to_string())
-                .unwrap_or_else(|| "-".to_string()),
+            leader_text(&status),
             self.leader_timeout.deadline_ms()
         ));
         let drives = self.node.voting_weight().is_some_and(|weight| weight > 0);
@@ -596,7 +608,7 @@ impl NodeHost {
     fn heartbeat_op(&mut self, now: u64) {
         let status = self.node.status();
         if status.state != STATE_NORMAL
-            || status.leader != Some(member_identity(self.own_id))
+            || !own_leader(&status, self.own_id)
             || status.config_era != status.era
             || now.saturating_sub(self.last_leader_commit_ms) < self.heartbeat_ms
         {
@@ -623,10 +635,7 @@ impl NodeHost {
             self.last_seen_leader = seen_leader;
             self.note(&format!(
                 "leader leader={} era={} view={}",
-                status
-                    .leader
-                    .map(|leader| leader.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                leader_text(&status),
                 status.era,
                 status.view
             ));
@@ -639,7 +648,7 @@ impl NodeHost {
             self.heartbeat_op(now);
         }
         self.leader_timeout_step(now);
-        if status.state == STATE_NORMAL && status.leader == Some(member_identity(self.own_id)) {
+        if status.state == STATE_NORMAL && own_leader(&status, self.own_id) {
             self.leader_since = now;
         } else {
             let wait = self.election_wait();
@@ -662,10 +671,7 @@ impl NodeHost {
             self.note(&format!(
                 "status state={} leader={} era={} view={} config_era={} voting={voting}",
                 lunet_advisory_lock::replication_state_name(status.state),
-                status
-                    .leader
-                    .map(|leader| leader.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                leader_text(&status),
                 status.era,
                 status.view,
                 status.config_era
@@ -678,7 +684,7 @@ impl NodeHost {
             if out.kind == OUTPUT_SEND {
                 let status = self.node.status();
                 let payload = if status.state == STATE_NORMAL
-                    && status.leader == Some(member_identity(self.own_id))
+                    && own_leader(&status, self.own_id)
                     && out.bytes.len() >= 21
                     && u32::from_be_bytes(out.bytes[0..4].try_into().expect("4 bytes"))
                         == VRR_COMMIT_TAG
@@ -2026,4 +2032,41 @@ pub fn stage4(mut cluster: Cluster) -> Vec<Verdict> {
         ),
     ));
     out
+}
+
+// The harness's identity mint, pinned: the descriptor's transport id IS
+// the member's opaque identity (clean boots only), and the mint
+// round-trips through the u32 view the driver's addressing and the
+// leader-watch key both rely on. The five hand-repeated
+// `status.leader == Some(member_identity(self.own_id))` comparisons and
+// the leader-format fallbacks all stand on this coincidence-by-
+// construction; a consolidated own-leader predicate must keep it.
+#[cfg(test)]
+mod member_identity_tests {
+    use super::member_identity;
+
+    #[test]
+    fn the_mint_makes_the_transport_id_the_opaque_identity() {
+        for transport in [1u32, 7, 0xFFFF_FFFF] {
+            let identity = member_identity(transport);
+            assert_eq!(
+                u128::from(transport),
+                identity.0,
+                "the identity is the transport id widened, with no high bits"
+            );
+            // The leader-watch key and the driver's addressing read the
+            // identity's low word back out; the mint must survive that
+            // round trip for every id the descriptor can carry.
+            assert_eq!(
+                u32::try_from(identity.0).expect("the minted identity fits u32"),
+                transport
+            );
+        }
+    }
+
+    #[test]
+    fn two_transports_never_share_a_minted_identity() {
+        assert_ne!(member_identity(1), member_identity(2));
+        assert_ne!(member_identity(0), member_identity(1));
+    }
 }

@@ -12,6 +12,7 @@ pub mod disk;
 mod ffi;
 #[cfg(feature = "flight-recorder")]
 pub mod flight;
+pub mod flight_header;
 pub mod info;
 pub mod journal;
 pub mod locks;
@@ -26,7 +27,7 @@ pub mod witness;
 pub use ffi::{
     Node, NodeOutput, NodeStatus, OUTPUT_REPLY, OUTPUT_SEND, POSITION_APPEND, PRIMARY_TIMEOUT_MS,
     RECONFIGURE_DECREMENT, RECONFIGURE_INCREMENT, RECONFIGURE_JOIN, RECONFIGURE_LEAVE,
-    StateStatusRaw, output_kind_name, replication_state_name,
+    StateStatusRaw, output_kind_name, parse_identity_text, replication_state_name,
 };
 
 pub use recovery_flush::{FlushOutcome, RecoveryFlush};
@@ -44,3 +45,9 @@ pub use ffi::log_millis;
 pub use ffi::{
     CLIENT_JSON, CONFIG, FAULTED, INVALID, NOT_LEADER, OK, PANIC, SERVICE, TOO_LARGE, VRR_MESSAGE,
 };
+
+/// The superblock-copies file for a state path: the suffix append every
+/// boot read performs and the reset tool dumps. The Windows backend keeps
+/// its single-file record instead; no superblock exists there.
+#[cfg(not(target_os = "windows"))]
+pub use marker_store::superblock_path;

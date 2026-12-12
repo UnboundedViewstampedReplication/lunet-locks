@@ -61,31 +61,7 @@ local U32_BASE = 4294967296
 
 local cluster_config = require("cluster_config")
 local config = require("config")
-
-local function u32_bytes(value: integer): string
-    return string.char(
-        math.floor(value / 16777216) % 256,
-        math.floor(value / 65536) % 256,
-        math.floor(value / 256) % 256,
-        value % 256
-    )
-end
-
-local function parse_u32(bytes: string): integer
-    return (
-        (bytes:byte(1) or 0) * 16777216 + (bytes:byte(2) or 0) * 65536 + (
-            bytes:byte(3) or 0
-        ) * 256 + (bytes:byte(4) or 0)
-    ) as integer
-end
-
-local function u16_bytes(value: integer): string
-    return string.char(math.floor(value / 256) % 256, value % 256)
-end
-
-local function parse_u16(bytes: string): integer
-    return ((bytes:byte(1) or 0) * 256 + (bytes:byte(2) or 0)) as integer
-end
+local word_codec = require("word_codec")
 
 local function valid_member(
     id: integer, system: integer, identity: string, weight: integer, endpoint: string
@@ -137,10 +113,10 @@ local function encode_response(snap: Snapshot): string
     )
     assert(canonical(snap.members), "snapshot: members must ascend by id")
     local encoded = SNAPSHOT_RESPONSE
-        .. u32_bytes(snap.era)
-        .. u32_bytes(math.floor(snap.slot / U32_BASE))
-        .. u32_bytes(snap.slot % U32_BASE)
-        .. u16_bytes(#snap.members)
+        .. word_codec.u32_bytes(snap.era)
+        .. word_codec.u32_bytes(math.floor(snap.slot / U32_BASE))
+        .. word_codec.u32_bytes(snap.slot % U32_BASE)
+        .. word_codec.u16_bytes(#snap.members)
     for _, member in ipairs(snap.members) do
         assert(
             valid_member(
@@ -164,11 +140,11 @@ local function encode_response(snap: Snapshot): string
         )
         assert(#member.endpoint <= MAX_U16, "snapshot: endpoint too long")
         encoded = encoded
-            .. u32_bytes(member.id)
-            .. u16_bytes(member.system)
+            .. word_codec.u32_bytes(member.id)
+            .. word_codec.u16_bytes(member.system)
             .. cluster_config.identity_bytes(member.identity)
-            .. u32_bytes(member.weight)
-            .. u16_bytes(#member.endpoint)
+            .. word_codec.u32_bytes(member.weight)
+            .. word_codec.u16_bytes(#member.endpoint)
             .. member.endpoint
     end
     return encoded
@@ -179,11 +155,11 @@ local function decode_response(payload: string): (boolean, Snapshot)
     if #payload < 1 + 4 + 8 + 2 or payload:sub(1, 1) ~= SNAPSHOT_RESPONSE then
         return false, nothing
     end
-    local era = parse_u32(payload:sub(2, 5))
-    local slot = parse_u32(payload:sub(6, 9)) * U32_BASE + parse_u32(
-        payload:sub(10, 13)
-    )
-    local count = parse_u16(payload:sub(14, 15))
+    local era = word_codec.parse_u32(payload:sub(2, 5))
+    local slot = word_codec.parse_u32(
+        payload:sub(6, 9)
+    ) * U32_BASE + word_codec.parse_u32(payload:sub(10, 13))
+    local count = word_codec.parse_u16(payload:sub(14, 15))
     if count < 1 or count > MAX_MEMBERS then
         return false, nothing
     end
@@ -194,13 +170,13 @@ local function decode_response(payload: string): (boolean, Snapshot)
         if #payload < cursor + 4 + 2 + 16 + 4 + 2 then
             return false, nothing
         end
-        local id = parse_u32(payload:sub(cursor, cursor + 3))
-        local system = parse_u16(payload:sub(cursor + 4, cursor + 5))
+        local id = word_codec.parse_u32(payload:sub(cursor, cursor + 3))
+        local system = word_codec.parse_u16(payload:sub(cursor + 4, cursor + 5))
         local identity = cluster_config.identity_text(
             payload:sub(cursor + 6, cursor + 21)
         )
-        local weight = parse_u32(payload:sub(cursor + 22, cursor + 25))
-        local endpoint_len = parse_u16(payload:sub(cursor + 26, cursor + 27))
+        local weight = word_codec.parse_u32(payload:sub(cursor + 22, cursor + 25))
+        local endpoint_len = word_codec.parse_u16(payload:sub(cursor + 26, cursor + 27))
         local endpoint_start = cursor + 28
         if #payload < endpoint_start - 1 + endpoint_len then
             return false, nothing

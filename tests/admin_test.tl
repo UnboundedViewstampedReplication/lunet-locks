@@ -34,6 +34,64 @@ tested.test(
 )
 
 tested.test(
+    "the accepted acknowledgment answers an admitted verb",
+    function()
+        local admin = require("admin")
+        tested.assert(
+            {
+                given = "a join the leader admitted",
+                should = "answer with the exact accepted shape",
+                expected = '{"action":"join","id":13238273,"accepted":true}',
+                actual = admin.encode_ack("join", 13238273),
+            }
+        )
+        tested.assert(
+            {
+                given = "a decrement the leader admitted",
+                should = "answer with the same shape",
+                expected = '{"action":"decrement","id":1,"accepted":true}',
+                actual = admin.encode_ack("decrement", 1),
+            }
+        )
+        tested.assert(
+            {
+                given = "an unknown action",
+                should = "raise: the encoder is strict, the same law as its siblings",
+                expected = "false",
+                actual = tostring(
+                    pcall(function() admin.encode_ack("destroy", 1) end)
+                ),
+            }
+        )
+    end
+)
+
+tested.test(
+    "the deadline acknowledgment answers a verb whose commit never landed",
+    function()
+        local admin = require("admin")
+        tested.assert(
+            {
+                given = "a leave whose establishing commit missed the deadline",
+                should = "answer refused with the deadline reason",
+                expected = '{"action":"leave","id":13238273,"accepted":false,"reason":"deadline"}',
+                actual = admin.encode_deadline_ack("leave", 13238273),
+            }
+        )
+        tested.assert(
+            {
+                given = "an unknown action",
+                should = "raise: the deadline encoder is strict too",
+                expected = "false",
+                actual = tostring(
+                    pcall(function() admin.encode_deadline_ack("destroy", 1) end)
+                ),
+            }
+        )
+    end
+)
+
+tested.test(
     "the ADMIN join broadcast round-trips system and the full 128-bit identity",
     function()
         local admin = require("admin")

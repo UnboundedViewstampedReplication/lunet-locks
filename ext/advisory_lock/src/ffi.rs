@@ -988,9 +988,10 @@ fn commit_hook_guard<'a, 'b>(
 
 impl Node {
     /// Safe constructor over the same grammar the C ABI takes: `members` is
-    /// the NUL-separated `<u32-id>:<name>` buffer in genesis order (`:j` for
-    /// post-genesis joiners), `own` the local member's name, `state` the
-    /// marker path, `journal_dir` the optional journal dir (empty disables).
+    /// the NUL-separated `<transport>:<identity>:<system>:<name>` buffer in
+    /// genesis order (`:j` for post-genesis joiners), `own` the local
+    /// member's name, `state` the marker path, `journal_dir` the optional
+    /// journal dir (empty disables).
     pub fn open(
         members: &str,
         own: &str,
@@ -1503,12 +1504,15 @@ impl Node {
             view = ballot.view,
             "stop: the wire is closed, the in-memory state is final"
         );
-        let identity = self.replica.own();
         let Some(session) = self.session.take() else {
             return OK;
         };
         trace_line!("stop.round.begin");
-        let _ = identity;
+        // The halt's first marker round reads the node's own identity; the
+        // binding lives inside the flight-recorder block so the default
+        // build carries no unused name.
+        #[cfg(feature = "flight-recorder")]
+        let identity = self.replica.own();
         #[cfg(feature = "flight-recorder")]
         self.flight_log(
             "marker",
@@ -1875,6 +1879,16 @@ pub const RECONFIGURE_DECREMENT: u32 = 4;
 /// `lunet_lock_node_reconfigure`'s Join position sentinel: append at the succession end.
 pub const POSITION_APPEND: u32 = u32::MAX;
 
+/// The opaque identity's text grammar: `0x`-prefixed hex, else decimal.
+/// One parser for the member-entry grammar and the admin verbs alike.
+pub fn parse_identity_text(text: &str) -> Option<u128> {
+    if let Some(hex) = text.strip_prefix("0x") {
+        u128::from_str_radix(hex, 16).ok()
+    } else {
+        text.parse::<u128>().ok()
+    }
+}
+
 fn parse_member_entry(entry: &[u8]) -> Option<MemberEntry> {
     let text = std::str::from_utf8(entry).ok()?;
     let (prefix, name, joined) = match text.rsplit_once(':') {
@@ -1885,23 +1899,16 @@ fn parse_member_entry(entry: &[u8]) -> Option<MemberEntry> {
         Some((prefix, name)) => (prefix, name, false),
         None => return None,
     };
-    let (transport, identity, system) = if prefix.matches(':').count() == 2 {
-        let mut fields = prefix.split(':');
-        let transport = fields.next()?.parse::<u32>().ok()?;
-        let identity_text = fields.next()?;
-        let identity = if let Some(hex) = identity_text.strip_prefix("0x") {
-            u128::from_str_radix(hex, 16).ok()?
-        } else {
-            identity_text.parse::<u128>().ok()?
-        };
-        let system = fields.next()?.parse::<u16>().ok()?;
-        (transport, identity, system)
-    } else {
-        let (identity_text, system_text) = prefix.split_once(':')?;
-        let identity = identity_text.parse::<u128>().ok()?;
-        let system = system_text.parse::<u16>().ok()?;
-        (u32::try_from(identity).ok()?, identity, system)
-    };
+    // The deployment descriptor's single grammar: transport, identity,
+    // system — three fields, the identity in 0x hex or decimal. Every
+    // producer in the tree emits this shape; two-field forms are refused.
+    let mut fields = prefix.split(':');
+    let transport = fields.next()?.parse::<u32>().ok()?;
+    let identity = parse_identity_text(fields.next()?)?;
+    let system = fields.next()?.parse::<u16>().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
     if transport == 0 || identity == 0 || system == 0 || name.is_empty() {
         return None;
     }
@@ -2478,17 +2485,16 @@ fn node_from_sink(
             "recovery-boundary flush executed"
         );
     }
-    let reincarnation = decision.pair.map(|pair| (decision.system, Some(pair.old)));
     assert!(
         own_id.is_lawful(),
         "the announced identity is a lawful opaque 128-bit value"
     );
-    if let Some((system, old)) = reincarnation {
+    if let Some(pair) = decision.pair {
         info!(
             ts = log_millis(),
             event = "identity-restart",
-            system = system.get(),
-            old = old.map(|old| old.0),
+            system = decision.system.get(),
+            old = pair.old.0,
             new = own_id.0,
             "restart: a fresh identity replaces the previous life"
         );
@@ -2623,7 +2629,7 @@ fn node_from_sink(
         poisoned: false,
         sweep_seq: 0,
         fault_note: None,
-        reincarnation,
+        reincarnation: decision.pair.map(|pair| (decision.system, Some(pair.old))),
         last_view: None,
         last_leader: None,
         last_config_era: None,
@@ -2671,7 +2677,65 @@ pub unsafe extern "C" fn lunet_lock_version_properties(
     })
 }
 
-/// Create a node: `members_data` is the NUL-separated `<u32-id>:<name>` buffer
+/// The cluster coordinate's four C-ABI words: the u128's big-endian u32
+/// limbs, composed once for both creators.
+fn cluster_from_words(w0: u32, w1: u32, w2: u32, w3: u32) -> u128 {
+    (u128::from(w0) << 96) | (u128::from(w1) << 64) | (u128::from(w2) << 32) | u128::from(w3)
+}
+
+/// The creators' shared prologue: refuse the null out-slot, then slice the
+/// three buffers every creator takes. `None` is INVALID.
+unsafe fn creator_buffers(
+    out: *mut *mut c_void,
+    members_len: usize,
+    members_data: *const u8,
+    own_len: usize,
+    own_data: *const u8,
+    state_len: usize,
+    state_data: *const u8,
+) -> Option<(&'static [u8], &'static [u8], &'static [u8])> {
+    if out.is_null() {
+        return None;
+    }
+    let Ok(members) = (unsafe { bytes(members_len, members_data) }) else {
+        return None;
+    };
+    let Ok(own) = (unsafe { bytes(own_len, own_data) }) else {
+        return None;
+    };
+    let Ok(state) = (unsafe { bytes(state_len, state_data) }) else {
+        return None;
+    };
+    Some((members, own, state))
+}
+
+/// The creators' shared epilogue: hand the built node to the caller's
+/// out-slot, pass a refusal code through, and hold the let-it-crash law
+/// at the boundary — a panic unwinding out of the build aborts.
+fn deliver_node(out: *mut *mut c_void, build: impl FnOnce() -> Result<Node, i32>) -> i32 {
+    match catch_unwind(AssertUnwindSafe(build)) {
+        Ok(Ok(node)) => {
+            unsafe { *out = Box::into_raw(Box::new(node)).cast() };
+            OK
+        }
+        Ok(Err(code)) => code,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+                .unwrap_or_else(|| "an unprintable panic".to_string());
+            eprintln!(
+                "lunet-advisory-lock: a panic unwound at the boundary (panic: {message}); \
+                 the let-it-crash law aborts the process"
+            );
+            std::process::abort();
+        }
+    }
+}
+
+/// Create a node: `members_data` is the NUL-separated
+/// `<transport>:<identity>:<system>:<name>` buffer
 /// in genesis order (`:j` for post-genesis joiners), `own_data` the local
 /// member's name, `state_data` the durable marker path, `journal_dir_data` the
 /// optional journal dir (empty disables); on success writes the handle to `*out`.
@@ -2693,16 +2757,17 @@ pub unsafe extern "C" fn lunet_lock_node_new(
     out: *mut *mut c_void,
 ) -> i32 {
     guarded(|| {
-        if out.is_null() {
-            return INVALID;
-        }
-        let Ok(members_data) = (unsafe { bytes(members_len, members_data) }) else {
-            return INVALID;
-        };
-        let Ok(own_data) = (unsafe { bytes(own_len, own_data) }) else {
-            return INVALID;
-        };
-        let Ok(state_data) = (unsafe { bytes(state_len, state_data) }) else {
+        let Some((members_data, own_data, state_data)) = (unsafe {
+            creator_buffers(
+                out,
+                members_len,
+                members_data,
+                own_len,
+                own_data,
+                state_len,
+                state_data,
+            )
+        }) else {
             return INVALID;
         };
         let Ok(journal_dir_data) = (unsafe { bytes(journal_dir_len, journal_dir_data) }) else {
@@ -2715,7 +2780,7 @@ pub unsafe extern "C" fn lunet_lock_node_new(
                 .ok()
                 .filter(|s| !s.is_empty())
         };
-        match catch_unwind(AssertUnwindSafe(|| {
+        deliver_node(out, || {
             let disk = std_disk();
             let state = std::str::from_utf8(state_data).unwrap_or_default();
             let state_store = platform_default_state_store(&disk, state).map_err(|error| {
@@ -2725,10 +2790,7 @@ pub unsafe extern "C" fn lunet_lock_node_new(
             node_from_parts(
                 members_data,
                 own_data,
-                (u128::from(cluster_w0) << 96)
-                    | (u128::from(cluster_w1) << 64)
-                    | (u128::from(cluster_w2) << 32)
-                    | u128::from(cluster_w3),
+                cluster_from_words(cluster_w0, cluster_w1, cluster_w2, cluster_w3),
                 state_data,
                 journal_dir,
                 roll_bytes,
@@ -2738,25 +2800,7 @@ pub unsafe extern "C" fn lunet_lock_node_new(
                 default_commit_hook(),
                 None,
             )
-        })) {
-            Ok(Ok(node)) => {
-                unsafe { *out = Box::into_raw(Box::new(node)).cast() };
-                OK
-            }
-            Ok(Err(code)) => code,
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
-                    .unwrap_or_else(|| "an unprintable panic".to_string());
-                eprintln!(
-                    "lunet-advisory-lock: a panic unwound at the boundary (panic: {message}); \
-                     the let-it-crash law aborts the process"
-                );
-                std::process::abort();
-            }
-        }
+        })
     })
 }
 
@@ -2781,16 +2825,17 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
     out: *mut *mut c_void,
 ) -> i32 {
     guarded(|| {
-        if out.is_null() {
-            return INVALID;
-        }
-        let Ok(members_data) = (unsafe { bytes(members_len, members_data) }) else {
-            return INVALID;
-        };
-        let Ok(own_data) = (unsafe { bytes(own_len, own_data) }) else {
-            return INVALID;
-        };
-        let Ok(state_data) = (unsafe { bytes(state_len, state_data) }) else {
+        let Some((members_data, own_data, state_data)) = (unsafe {
+            creator_buffers(
+                out,
+                members_len,
+                members_data,
+                own_len,
+                own_data,
+                state_len,
+                state_data,
+            )
+        }) else {
             return INVALID;
         };
         let Ok(aof_dir_data) = (unsafe { bytes(aof_dir_len, aof_dir_data) }) else {
@@ -2807,7 +2852,7 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
         } else {
             Some(Duration::from_millis(flush_ms))
         };
-        match catch_unwind(AssertUnwindSafe(|| {
+        deliver_node(out, || {
             let disk = std_disk();
             let state = std::str::from_utf8(state_data).unwrap_or_default();
             let state_store = wal_state_store(state).map_err(|error| {
@@ -2817,10 +2862,7 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
             node_from_aof(
                 members_data,
                 own_data,
-                (u128::from(cluster_w0) << 96)
-                    | (u128::from(cluster_w1) << 64)
-                    | (u128::from(cluster_w2) << 32)
-                    | u128::from(cluster_w3),
+                cluster_from_words(cluster_w0, cluster_w1, cluster_w2, cluster_w3),
                 state_data,
                 aof_dir,
                 flush_interval,
@@ -2828,25 +2870,7 @@ pub unsafe extern "C" fn lunet_lock_node_new_aof(
                 state_store,
                 default_commit_hook(),
             )
-        })) {
-            Ok(Ok(node)) => {
-                unsafe { *out = Box::into_raw(Box::new(node)).cast() };
-                OK
-            }
-            Ok(Err(code)) => code,
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
-                    .unwrap_or_else(|| "an unprintable panic".to_string());
-                eprintln!(
-                    "lunet-advisory-lock: a panic unwound at the boundary (panic: {message}); \
-                     the let-it-crash law aborts the process"
-                );
-                std::process::abort();
-            }
-        }
+        })
     })
 }
 
@@ -3242,4 +3266,98 @@ pub unsafe extern "C" fn lunet_lock_node_next(
         node.outputs.pop_front();
         1
     })
+}
+
+// The member-entry grammar, pinned at unit level: the one three-field
+// form (transport:identity:system) with decimal and 0x-hex identities, the
+// trailing ":j" joiner mark, the retired two-field forms that must stay
+// refused, and every admission refusal. A reader that reworks the grammar
+// must keep all of these verdicts.
+#[cfg(test)]
+mod parse_member_entry_tests {
+    use super::parse_member_entry;
+
+    fn entry(text: &str) -> Option<super::MemberEntry> {
+        parse_member_entry(text.as_bytes())
+    }
+
+    #[test]
+    fn the_full_grammar_reads_transport_identity_system_and_name() {
+        let member = entry("7:340282366920938463463374607431768211455:3:alpha")
+            .expect("the full form parses");
+        assert_eq!(member.transport, 7);
+        assert_eq!(member.identity, 340282366920938463463374607431768211455);
+        assert_eq!(member.system, 3);
+        assert_eq!(member.name, "alpha");
+        assert!(!member.joined, "a plain name is a genesis member");
+    }
+
+    #[test]
+    fn the_full_grammar_accepts_a_0x_hex_identity() {
+        let member =
+            entry("7:0x00112233445566778899aabbccddeeff:3:alpha").expect("the hex form parses");
+        assert_eq!(member.identity, 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        assert_eq!(member.transport, 7);
+    }
+
+    #[test]
+    fn the_full_grammar_marks_a_trailing_joiner() {
+        let member = entry("7:5:3:alpha:j").expect("the joiner form parses");
+        assert!(member.joined, "the trailing :j marks a post-genesis joiner");
+        assert_eq!(member.name, "alpha");
+    }
+
+    #[test]
+    fn every_two_field_form_is_refused() {
+        // The grammar is three fields (transport, identity, system) and
+        // the name. Two-field forms — the retired short grammar that
+        // synthesised the transport from the identity — are refused,
+        // whatever their identity shape: decimal, hex, or over-u32.
+        assert!(
+            entry("9:2:alpha").is_none(),
+            "the decimal short form refuses"
+        );
+        assert!(
+            entry("0x10:1:alpha").is_none(),
+            "the hex short form refuses"
+        );
+        assert!(
+            entry("4294967296:1:alpha").is_none(),
+            "the over-u32 short form refuses"
+        );
+    }
+
+    #[test]
+    fn an_overlong_prefix_refuses() {
+        assert!(
+            entry("7:5:3:1:alpha").is_none(),
+            "a four-field prefix is not the grammar"
+        );
+    }
+
+    #[test]
+    fn every_zero_field_and_empty_name_refuses() {
+        assert!(entry("0:5:3:alpha").is_none(), "transport zero refuses");
+        assert!(entry("7:0:3:alpha").is_none(), "identity zero refuses");
+        assert!(entry("7:5:0:alpha").is_none(), "system zero refuses");
+        assert!(entry("7:5:3:").is_none(), "an empty name refuses");
+    }
+
+    #[test]
+    fn mangled_entries_refuse() {
+        assert!(entry("nonsense").is_none(), "no colon refuses");
+        assert!(entry("7:5").is_none(), "a name without system refuses");
+        assert!(
+            entry("7:x5:3:alpha").is_none(),
+            "a non-numeric identity refuses"
+        );
+        assert!(
+            entry("7:5:x:alpha").is_none(),
+            "a non-numeric system refuses"
+        );
+        assert!(
+            parse_member_entry(b"\xff\xfe:5:3:alpha").is_none(),
+            "non-UTF-8 refuses"
+        );
+    }
 }

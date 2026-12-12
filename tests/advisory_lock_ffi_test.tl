@@ -138,4 +138,180 @@ tested.test(
     end
 )
 
+-- The cluster word derivation's validation, pinned through the public
+-- constructor: the cluster text must be a non-negative decimal u128.
+-- Every refusal raises before any native call is made; the accepted
+-- edges construct real nodes through the same gate.
+tested.test(
+    "the cluster text is validated as a non-negative decimal u128",
+    function()
+        local nonnumeric = pcall(
+            function()
+                advisory_lock.new(
+                    members(), "a", "zero", scratch_state("cluster"), "", 0
+                )
+            end
+        )
+        local over_u128 = pcall(
+            function()
+                advisory_lock.new(
+                    members(),
+                    "a",
+                    "340282366920938463463374607431768211456",
+                    scratch_state("cluster"),
+                    "",
+                    0
+                )
+            end
+        )
+        local negative = pcall(
+            function()
+                advisory_lock.new(members(), "a", "-1", scratch_state("cluster"), "", 0)
+            end
+        )
+        local accepted = select(
+            1,
+            pcall(
+                function()
+                    local node = advisory_lock.new(
+                        members(),
+                        "a",
+                        "340282366920938463463374607431768211455",
+                        scratch_state("cluster-max"),
+                        "",
+                        0
+                    )
+                    node:stop()
+                end
+            )
+        )
+        local zero_padded = select(
+            1,
+            pcall(
+                function()
+                    local node = advisory_lock.new(
+                        members(), "a", "007", scratch_state("cluster-padded"), "", 0
+                    )
+                    node:stop()
+                end
+            )
+        )
+        tested.assert(
+            {
+                given = "a non-numeric, an over-u128, and a negative cluster; then the u128 max and a zero-padded value",
+                should = "refuse the first three at the gate; construct and stop clean on the accepted edges",
+                expected = "false:false:false:true:true",
+                actual = tostring(nonnumeric)
+                    .. ":"
+                    .. tostring(over_u128)
+                    .. ":"
+                    .. tostring(negative)
+                    .. ":"
+                    .. tostring(accepted)
+                    .. ":"
+                    .. tostring(zero_padded),
+            }
+        )
+    end
+)
+
+-- The AOF-backed constructor's Teal wrapper, pinned: the same grammar as
+-- the blocking creator with the AOF directory and flush cadence in the
+-- state seat; the node mounts, ticks, and stops clean through the FFI.
+tested.test(
+    "the AOF-backed constructor mounts and stops through the FFI",
+    function()
+        local state = scratch_state("aof-wrapper")
+        local aof_dir = ".tmp/teal-ffi/aof-"
+            .. tostring(os.time())
+            .. "-"
+            .. tostring(math.random(1000000))
+        os.execute("mkdir -p " .. aof_dir)
+        local node = advisory_lock.new_aof(members(), "a", "0", state, aof_dir, 0)
+        local ok, outcome = node:state_tick()
+        tested.assert(
+            {
+                given = "a fresh AOF-mounted node's state tick",
+                should = "report success like the blocking mount",
+                expected = "true:",
+                actual = tostring(ok) .. ":" .. (outcome or "?"),
+            }
+        )
+        tested.assert(
+            {
+                given = "an AOF-mounted node stopped through the drain point",
+                should = "stop clean",
+                expected = "true",
+                actual = tostring(node:stop()),
+            }
+        )
+    end
+)
+
+-- The cluster text must BE the cluster coordinate: the words the native
+-- ABI receives compose back to the exact decimal the operator wrote.
+-- Distinct cluster numbers are distinct coordinates — the marker gate
+-- refuses a resume under any other number, exactly as it refuses a
+-- wrong system.
+tested.test(
+    "distinct cluster numbers are distinct marker coordinates",
+    function()
+        local big = "340000000000000000000000000000000000000"
+        local other = "339000000000000000000000000000000000000"
+        local state = scratch_state("cluster-coordinates")
+
+        local function boot(cluster_text: string): boolean
+            local ok = select(
+                1,
+                pcall(
+                    function()
+                        local node = advisory_lock.new(
+                            members(), "a", cluster_text, state, "", 0
+                        )
+                        node:stop()
+                    end
+                )
+            )
+            return ok
+        end
+
+        -- Life one under the 39-digit number: constructs and stops.
+        tested.assert(
+            {
+                given = "a cluster number at the top of the u128 range",
+                should = "construct and stop clean",
+                expected = "true",
+                actual = tostring(boot(big)),
+            }
+        )
+        -- The same number resumes its own marker.
+        tested.assert(
+            {
+                given = "a reopen under the SAME number",
+                should = "resume clean: the coordinate matches",
+                expected = "true",
+                actual = tostring(boot(big)),
+            }
+        )
+        -- A DIFFERENT number must refuse the marker: the coordinates
+        -- differ, so the boot-read gate answers HOST MISMATCH.
+        tested.assert(
+            {
+                given = "a reopen under the DIFFERENT number " .. other,
+                should = "refuse: distinct numbers are distinct coordinates",
+                expected = "false",
+                actual = tostring(boot(other)),
+            }
+        )
+        tested.assert(
+            {
+                given = "a reopen under cluster 0",
+                should = "refuse: zero is a third, distinct coordinate",
+                expected = "false",
+                actual = tostring(boot("0")),
+            }
+        )
+    end
+)
+
 return tested
