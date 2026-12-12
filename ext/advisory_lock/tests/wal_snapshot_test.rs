@@ -1344,3 +1344,28 @@ fn durable_capacity_refusal_counts_per_stream() {
     assert_eq!(status.ephemeral.refusals, 0);
     assert_eq!(status.durable.completed_records, 2, "the landed frames");
 }
+
+#[test]
+fn the_artefacts_write_time_is_the_gate_comparison_input() {
+    let dir = scratch("artefact-write-time");
+    let store = WalSnapshotStore::new(&wal_path(&dir)).expect("the store opens");
+    let write = store
+        .artefact_write_time()
+        .expect("the artefact names its write time");
+    let stale = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    assert!(
+        lunet_advisory_lock::state::artefact_newer_than(&store, stale),
+        "the artefact post-dates a stale record"
+    );
+    assert!(
+        !lunet_advisory_lock::state::artefact_newer_than(
+            &store,
+            write + std::time::Duration::from_secs(1)
+        ),
+        "the artefact does not post-date a newer record"
+    );
+    assert!(
+        !lunet_advisory_lock::state::artefact_newer_than(&store, write),
+        "only a strictly newer artefact refuses the boot"
+    );
+}

@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::disk::{Disk, std_disk};
 use crate::journal::crc32_ieee;
@@ -87,6 +88,16 @@ pub trait StateStore: Send + Sync {
     /// that blocks the boot is an outage). The clean-verdict guard lives
     /// at the call site, never here.
     fn load(&self) -> io::Result<Option<StateSnapshot>>;
+
+    /// The artefact's own last-write time, when the store can name it:
+    /// the freshness the boot gate compares against the marker
+    /// record's. Metadata, never content — no byte of the table is
+    /// read, so the lazy-load law stands. The default names nothing: a
+    /// store that cannot name its artefact's write time cannot be
+    /// newer than the record, and the marker's verdict stands alone.
+    fn artefact_write_time(&self) -> Option<SystemTime> {
+        None
+    }
 }
 
 /// The in-tree store: one file under the node's state path (`.state`
@@ -199,6 +210,12 @@ impl StateStore for FileStateStore {
         }
         Ok(Self::unframe(&self.disk.read(&self.path)?))
     }
+
+    fn artefact_write_time(&self) -> Option<SystemTime> {
+        // Metadata, not content: the disk seam's law governs bytes, and
+        // no byte of the table is read here.
+        std::fs::metadata(&self.path).ok()?.modified().ok()
+    }
 }
 
 /// The state file's path for a node state path: `.state` appended.
@@ -231,4 +248,23 @@ pub fn lazy_load(
         None => crate::trace_line!("state.load-absent"),
     }
     Ok(loaded)
+}
+
+/// The boot gate's freshness law, the state half of the boot law: the
+/// clean stop flushes the lock table strictly before it writes the
+/// marker record, so the record vouches for the state beneath it and
+/// its own write time is the upper bound of the state it vouches for.
+/// A state artefact written strictly after the record belongs to a
+/// later life the record never vouched for — the killed life's ticks
+/// over the clean-stop artefact — and no clean boot may read it.
+///
+/// Returns `true` when the store's artefact post-dates `record`: the
+/// dirty verdict for the state half, whatever the marker says. A store
+/// that cannot name its artefact's write time is never newer; the
+/// marker's verdict stands on its own.
+#[must_use]
+pub fn artefact_newer_than(store: &dyn StateStore, record: SystemTime) -> bool {
+    store
+        .artefact_write_time()
+        .is_some_and(|artefact| artefact > record)
 }

@@ -797,18 +797,40 @@ function M.main(root: string, _argv: {string}): integer
             if logs.count({out_path}, "node drained and flushed") ~= 1 then
                 fail(name .. " did not record the completed node stop")
             end
-            local marker = fs.read_all(fs.join(work, name .. ".nonce"))
-            if not marker:find(" flushed") then
-                fail(name .. "'s state marker is not flushed: " .. marker)
+            -- The flushed verdict is the marker RECORD's, read from the
+            -- durable superblock itself: the v2 record's four copies
+            -- each carry the state's own word, and the clean stop's
+            -- flushed round leaves every copy saying so. The pre-v2
+            -- single-file projection at the state path is gone by design
+            -- — the v2 record is never a projection or a fallback — so
+            -- the record is what the contract reads.
+            local record, record_err = fs.read_all(
+                fs.join(work, name .. ".nonce.superblock")
+            )
+            if record_err ~= "" then
+                fail(name .. "'s marker record did not read: " .. record_err)
+            end
+            if record:find("unflushed", 1, true) then
+                fail(name .. "'s marker record still names the unflushed sentinel")
+            end
+            local flushed_copies = 0
+            for _ in record:gmatch("flushed") do
+                flushed_copies = flushed_copies + 1
+            end
+            if flushed_copies < 1 then
+                fail(
+                    name
+                        .. "'s marker record is not flushed: no copy names the flushed state"
+                )
             end
             print(
                 "lunet smoke: "
                     .. name
                     .. " stopped through the drain point (exit "
                     .. status
-                    .. ", marker: "
-                    .. marker:gsub("\n", " ")
-                    .. ")"
+                    .. ", marker record: "
+                    .. flushed_copies
+                    .. " copies flushed)"
             )
         end
 

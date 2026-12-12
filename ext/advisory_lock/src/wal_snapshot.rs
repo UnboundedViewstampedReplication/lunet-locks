@@ -1232,6 +1232,13 @@ impl StateStore for WalSnapshotStore {
         ephemeral.generations.append(&mut durable.generations);
         Ok(Some(ephemeral))
     }
+
+    /// The artefact's own last-write time: the `.wal` file's, metadata
+    /// and never content — the boot gate's freshness probe reads no
+    /// byte of the live sets, and the open itself never writes.
+    fn artefact_write_time(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.path).ok()?.modified().ok()
+    }
 }
 
 impl Drop for WalSnapshotStore {

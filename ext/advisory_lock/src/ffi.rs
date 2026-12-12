@@ -2448,7 +2448,22 @@ fn node_from_sink(
             .map(|(variant, dir)| (variant, dir.as_path())),
     )?;
     let own_id = decision.identity;
-    let not_a_clean_boot = decision.vouched.is_none();
+    // The boot law's state half: the marker record vouches only for the
+    // state beneath it. A marker-clean verdict whose state artefact was
+    // written strictly after the record names a life the record never
+    // vouched for — the killed life's ticks over the clean-stop
+    // artefact — and the boot refuses that artefact exactly as a
+    // crashed boot refuses it: the artefact is forgotten and never
+    // read, and the table rebuilds from the replica stream. The
+    // identity, era and view the record vouches for still resume: the
+    // clean-stop resume is untouched.
+    let state_unvouched = decision.vouched.is_some()
+        && crate::marker_store::record_write_time(&state_path)
+            .is_some_and(|record| state::artefact_newer_than(state_store.as_ref(), record));
+    if state_unvouched {
+        trace_line!("boot.state-unvouched");
+    }
+    let not_a_clean_boot = decision.vouched.is_none() || state_unvouched;
     if not_a_clean_boot {
         state_store.forget();
     }
@@ -2616,7 +2631,7 @@ fn node_from_sink(
         state_path: state_path.clone(),
         disk: Arc::clone(&disk),
         state_store,
-        clean_boot: decision.vouched.is_some(),
+        clean_boot: !not_a_clean_boot,
         state_loaded: false,
         commit_hook,
         session: Some(decision.session),

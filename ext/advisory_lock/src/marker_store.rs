@@ -14,6 +14,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use vrr::ids::NodeId;
 use vrr::lifecycle::{CopyState, LifecycleStore, Marker, SuperblockCopies};
@@ -166,6 +167,21 @@ pub(crate) fn superblock_path(state: &Path) -> PathBuf {
     let mut os = state.as_os_str().to_os_string();
     os.push(".superblock");
     PathBuf::from(os)
+}
+
+/// The marker record's own write time, when it can be named: the
+/// voucher's freshness. The clean stop's flushed round is the newest
+/// write the record ever takes, and it lands strictly after the state
+/// flush it vouches for, so a state artefact written strictly after
+/// the record is a later life's — unvouched. `None` when there is no
+/// record file to name (the boot's marker came from another backend);
+/// the marker's verdict then stands on its own.
+pub(crate) fn record_write_time(state: &Path) -> Option<SystemTime> {
+    #[cfg(not(target_os = "windows"))]
+    let record = superblock_path(state);
+    #[cfg(target_os = "windows")]
+    let record = state.to_path_buf();
+    std::fs::metadata(record).ok()?.modified().ok()
 }
 
 /// The engine marker's name on the bench store RPC.
