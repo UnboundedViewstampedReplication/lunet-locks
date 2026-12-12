@@ -130,6 +130,11 @@ simulation-test: tools/lease_failover_sim.rs
 	rustc --edition=2021 --test -o .tmp/lease-failover-sim-test tools/lease_failover_sim.rs
 	.tmp/lease-failover-sim-test
 
+# Slow lane, deliberately outside `check`: a green run boots three real
+# nodes over TCP (2.6s boot stagger) and then drives wall-clock chaos
+# (kills every 3s, takeover deadlines), so the minimum green run is tens
+# of seconds — the fast gate keeps only the driver's unit lane
+# (`simulation-test`) as a separate target.
 simulation: lunet-runtime build $(SIM_BIN)
 	tools/check_stale.lua cdylib
 	SIM_ROOT=$(CURDIR) LUNET_RUN=$(abspath $(LUNET_RUN)) $(SIM_BIN) --duration $(SIM_DURATION)
