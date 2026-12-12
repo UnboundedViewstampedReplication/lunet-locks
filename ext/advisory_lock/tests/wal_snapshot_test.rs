@@ -1354,18 +1354,26 @@ fn the_artefacts_write_time_is_the_gate_comparison_input() {
         .expect("the artefact names its write time");
     let stale = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
     assert!(
-        lunet_advisory_lock::state::artefact_newer_than(&store, stale),
+        lunet_advisory_lock::state::artefact_newer_than(Some(write), Some(stale)),
         "the artefact post-dates a stale record"
     );
     assert!(
         !lunet_advisory_lock::state::artefact_newer_than(
-            &store,
-            write + std::time::Duration::from_secs(1)
+            Some(write),
+            Some(write + std::time::Duration::from_secs(1))
         ),
         "the artefact does not post-date a newer record"
     );
     assert!(
-        !lunet_advisory_lock::state::artefact_newer_than(&store, write),
+        !lunet_advisory_lock::state::artefact_newer_than(Some(write), Some(write)),
         "only a strictly newer artefact refuses the boot"
+    );
+    assert!(
+        !lunet_advisory_lock::state::artefact_newer_than(None, Some(stale)),
+        "a store that cannot name its artefact is never newer"
+    );
+    assert!(
+        !lunet_advisory_lock::state::artefact_newer_than(Some(write), None),
+        "a record that cannot be named leaves the verdict standing alone"
     );
 }
