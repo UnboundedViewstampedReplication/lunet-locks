@@ -343,21 +343,23 @@ fn holder_in(reply: &str, known_holders: &[String]) -> Option<usize> {
     found
 }
 
+/// The three-row deployment descriptor the sim boots, in the v2 row
+/// grammar: one sparse, admin-assigned, never-recycled transport id per
+/// node, plus the per-node `system` (the sysadmin-assigned system
+/// identifier) and `identity` (an opaque non-zero u128 decimal string).
+/// Line order is the genesis succession sequence (n1 is the genesis
+/// primary). Each id is the packed pair (system half, crash counter 1)
+/// — the system identifier in the high sixteen bits, the genesis life's
+/// crash counter in the low sixteen (docs/src/architecture.md, the
+/// deployment descriptor).
+const DESCRIPTOR_JSONL: &str = concat!(
+    "{\"id\":6619137,\"system\":101,\"identity\":\"340282366920938463463374607431768211355\",\"name\":\"n1\",\"host\":\"127.0.0.1\",\"port\":29111,\"genesis\":true}\n",
+    "{\"id\":13238273,\"system\":202,\"identity\":\"340282366920938463463374607431768211254\",\"name\":\"n2\",\"host\":\"127.0.0.1\",\"port\":29112,\"genesis\":true}\n",
+    "{\"id\":19857409,\"system\":303,\"identity\":\"340282366920938463463374607431768211153\",\"name\":\"n3\",\"host\":\"127.0.0.1\",\"port\":29113,\"genesis\":true}\n",
+);
+
 fn start_cluster(root: &Path, runtime: &Path, work: &Path) -> io::Result<Cluster> {
-    // The deployment descriptor: sparse, admin-assigned, never-recycled
-    // NodeIds; line order is the genesis succession sequence (n1 is the
-    // genesis primary). Each id is the packed pair (system half, crash
-    // counter 1) — the sysadmin-assigned system identifier in the high
-    // sixteen bits, the genesis life's crash counter in the low sixteen
-    // (docs/src/architecture.md, the deployment descriptor).
-    fs::write(
-        work.join("cluster.jsonl"),
-        concat!(
-            "{\"id\":6619137,\"name\":\"n1\",\"host\":\"127.0.0.1\",\"port\":29111,\"genesis\":true}\n",
-            "{\"id\":13238273,\"name\":\"n2\",\"host\":\"127.0.0.1\",\"port\":29112,\"genesis\":true}\n",
-            "{\"id\":19857409,\"name\":\"n3\",\"host\":\"127.0.0.1\",\"port\":29113,\"genesis\":true}\n",
-        ),
-    )?;
+    fs::write(work.join("cluster.jsonl"), DESCRIPTOR_JSONL)?;
     let mut children = Vec::new();
     for (name, client_port, peer_port) in [
         ("n1", 29101, 29111),
@@ -379,7 +381,8 @@ fn start_cluster(root: &Path, runtime: &Path, work: &Path) -> io::Result<Cluster
                 "--state",
                 &work.join(format!("{name}.nonce")).display().to_string(),
             ])
-            .arg("--cluster")
+            .args(["--cluster", "0"])
+            .arg("--descriptor")
             .arg(work.join("cluster.jsonl"))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -682,5 +685,28 @@ mod tests {
             holder_in(r#"{"lease":{"holder":"second"}}"#, &holders),
             Some(1)
         );
+    }
+
+    /// The v2 row grammar: every descriptor row carries the admin-assigned
+    /// `system` and the opaque `identity` (a non-zero u128 decimal string),
+    /// or the server refuses the whole descriptor at boot.
+    #[test]
+    fn descriptor_rows_carry_system_and_identity() {
+        let lines: Vec<&str> = DESCRIPTOR_JSONL.lines().collect();
+        assert_eq!(lines.len(), 3, "three genesis rows: {DESCRIPTOR_JSONL}");
+        for line in lines {
+            assert!(line.contains(r#""system":"#), "no system: {line}");
+            let identity = line
+                .split(r#""identity":""#)
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_default();
+            let parsed = identity.parse::<u128>().ok();
+            assert_eq!(
+                parsed.filter(|value| *value > 0),
+                parsed,
+                "identity must be a non-zero u128 decimal string: {identity}"
+            );
+        }
     }
 }
