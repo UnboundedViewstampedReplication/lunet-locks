@@ -100,7 +100,8 @@ start() {
     "$run" build/server.lua \
         --node "$name" --client "127.0.0.1:$client_port" \
         --state "$work/$name.nonce" \
-        --cluster "$work/cluster.jsonl" \
+        --cluster 0 \
+        --descriptor "$work/cluster.jsonl" \
         >"$work/$name.out" 2>"$work/$name.err" &
     pid=$!
     pids="$pids $pid"
@@ -110,18 +111,15 @@ start() {
     test "$peer_port" -ge 1
 }
 
-# The deployment descriptor: sparse, admin-assigned, never-recycled NodeIds.
-# The genesis lines, in line order, are the founding membership and the
-# genesis succession sequence (n1 is the genesis primary). The appended
-# non-genesis line is the live-reconfiguration stage's joining replica: its
-# endpoint must be known to every process from boot (a peer source is
-# validated against this file and running processes never reload it); the
-# live membership transition itself is driven by the admin verbs below.
+# The deployment descriptor: sparse transport ids with explicit systems and
+# opaque 128-bit identities. Genesis lines, in line order, are the founding
+# membership and succession sequence. The appended learner row is known from
+# boot; the live transition is driven by the admin verbs below.
 cat >"$work/cluster.jsonl" <<'EOF'
-{"id":6619137,"name":"n1","host":"127.0.0.1","port":27101,"genesis":true}
-{"id":13238273,"name":"n2","host":"127.0.0.1","port":27102,"genesis":true}
-{"id":19857409,"name":"n3","host":"127.0.0.1","port":27103,"genesis":true}
-{"id":26476545,"name":"n4","host":"127.0.0.1","port":27104,"genesis":false}
+{"id":6619137,"system":101,"identity":"340282366920938463463374607431768211355","name":"n1","host":"127.0.0.1","port":27101,"genesis":true}
+{"id":13238273,"system":202,"identity":"340282366920938463463374607431768211254","name":"n2","host":"127.0.0.1","port":27102,"genesis":true}
+{"id":19857409,"system":303,"identity":"340282366920938463463374607431768211153","name":"n3","host":"127.0.0.1","port":27103,"genesis":true}
+{"id":26476545,"system":404,"identity":"340282366920938463463374607431768211052","name":"n4","host":"127.0.0.1","port":27104,"genesis":false}
 EOF
 
 # Send every line on one connection, preserving the server's sequential client
@@ -411,7 +409,7 @@ wait_for_node_boot n4
 # then reaches the weight-0 joiner, which folds its admitting era there. The
 # promotion's own success is downstream proof of the join's commit: a drive
 # for a member the configuration does not know is refused.
-drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":26476545,\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a
+drive_admin join "{\"action\":\"join\",\"message_id\":\"%s\",\"id\":26476545,\"system\":404,\"identity\":\"340282366920938463463374607431768211052\",\"name\":\"n4\",\"endpoint\":\"127.0.0.1:27104\"}" a
 t_join_start=$(cat "$work/join.start")
 t_join_done=$(cat "$work/join.done")
 sleep 2

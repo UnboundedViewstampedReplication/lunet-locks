@@ -89,15 +89,15 @@ divergences below with its reason.
 | `(steady, steady)` | `start-view-change` | the leader-failure detector's conclusion that its primary is dead: the §14.2 host-forced view at the next view number, then the timeout toggle | `examples/lease-sequencer/src/main.rs:816` (`leader_timeout_step`), the drive at `main.rs:883-895` |
 | `(steady, steady)` | `start-view-change` | the tick loop's own election wait: the core's ordinary suspicion input, then the timeout toggle | `examples/lease-sequencer/src/main.rs:2298` (`timers`), the wait at `main.rs:2394-2416` |
 | `(steady, cluster)` | `retransmit` | the cluster viewchange poll while the timeout toggle holds: inside the view-change limbo the ARMED ATTEMPT is re-asked — the same ballot, the same fence votes and the same evidence, re-sent byte for byte — and no view is manufactured | `examples/lease-sequencer/src/main.rs:2362-2412`, the retransmit at `main.rs:2371-2386` |
-| `(booted, booted)` | `do-nothing` | the recovery cadence: the fenced-boot drive's §8 re-announce of the `Reincarnation(old, new)` pair, then the tick | `examples/lease-sequencer/src/main.rs:2499-2506` |
+| `(booted, booted)` | `do-nothing` | the recovery cadence: the fenced-boot drive's §8 re-announce of the `Reincarnation { system, old }` announcement, then the tick | `examples/lease-sequencer/src/main.rs:2499-2506` |
 | `(booted, booted)` | `do-nothing` | the rejoin gossip's resend: the entry ticket to every peer, until the cluster's answer installs | `examples/lease-sequencer/src/main.rs:2511-2517`, the send at `main.rs:1112` |
 | `(booted, booted)` | `do-nothing` | the boot-time discovery rounds on the 100 ms cadence, bounded by the 15 s deadline, after which the ordinary fenced boot proceeds | `examples/lease-sequencer/src/main.rs:1427` (`discovery_step`), driven at `main.rs:2281` |
-| `(booted, booted)` | `do-nothing` | the fenced-boot drive: the §8 re-announce of the reincarnation pair on every fenced drive until the node stops being fenced, then the tick | `ext/advisory_lock/src/ffi.rs:1669` (`Node::recover`) |
+| `(booted, booted)` | `do-nothing` | the fenced-boot drive: the §8 re-announce of the reincarnation announcement on every fenced drive until the node stops being fenced, then the tick | `ext/advisory_lock/src/ffi.rs:1669` (`Node::recover`) |
 | `(stopping, stopping)` | `do-nothing` | the stop contract: the wire closes before any marker write, the first marker round, the drain window, the drain-proven second round | `ext/advisory_lock/src/ffi.rs:1814` (`Node::stop`), taken by the host at `examples/lease-sequencer/src/main.rs:2244` and `main.rs:2285` |
 | `(stopping-not-flushed, stopping-not-flushed)` | `sorry` | the stop failure surface: every refusal arm prints the failure it hit with the runbook statement and reports `SERVICE`; no timer re-drives the flush | `ext/advisory_lock/src/ffi.rs:1814-1964` |
-| `(in-the-cluster, steady)` | `heartbeat` | the idle beat: the cadence drives the core's liveness input, and a leader with no Commit in the last interval re-announces the last commit it released, per peer and per ballot | `src/server.tl:1290` (`heartbeat_loop`), the frontier from the sends at `src/server.tl:868-884` |
-| `(steady, steady)` | `start-view-change` | the election loop: the staggered election wait drives the leader-silence detection | `src/server.tl:1340` (`election_loop`) |
-| `(booted, booted)` | `do-nothing` | the recovery loop: the fenced-boot drive while the replica is recovering | `src/server.tl:1363` (`recovery_loop`) |
+| `(in-the-cluster, steady)` | `heartbeat` | the idle beat: the cadence drives the core's liveness input, and a leader with no Commit in the last interval re-announces the last commit it released, per peer and per ballot | `src/server.tl:1432` (`heartbeat_loop`), the frontier from the sends at `src/server.tl:1014-1031` |
+| `(steady, steady)` | `start-view-change` | the election loop: the staggered election wait drives the leader-silence detection | `src/server.tl:1482` (`election_loop`) |
+| `(booted, booted)` | `do-nothing` | the recovery loop: the fenced-boot drive while the replica is recovering | `src/server.tl:1505` (`recovery_loop`) |
 | `(booted, booted)` | `do-nothing` | the boot-time discovery rounds across the remembered set, bounded by the discovery deadline | `src/server.tl:544` (`discovery_loop`) |
 | `(stopping, stopping)` | `do-nothing` | the stop hook: the runtime's teardown machinery runs the hosted node's graceful stop exactly once, synchronous only | `src/server.tl:355` |
 
@@ -134,7 +134,7 @@ wait puts the exact view-change fence exchange on the wire
 evidence, `StartView` installing the ballot) and advances the ballot by
 exactly one view; the host-forced view advances the ballot to the view it
 names and the core refuses one that does not strictly advance; the booted
-node's cadence puts the `Reincarnation(old, new)` re-announce on the wire
+node's cadence puts the `Reincarnation { system, old }` re-announce on the wire
 to every peer; and the stopping node's own wait emits nothing at all while
 its marker rounds land.
 

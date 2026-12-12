@@ -1,8 +1,12 @@
-//! The routed lifecycle marker: the engine's `LifecycleStore` over the
-//! superblock copies, plus the single-file compatibility projection. THE
-//! BOOT-READ SAFETY LAW: a checksum failure on ANY copy is a loud log and
-//! a PANIC — never cleared, never repaired, never fallen back; deleting
-//! the marker file is the recovery path.
+//! The lifecycle store over the v2 marker record: four tear-proof copies
+//! carrying the host's cluster number, system identifier and opaque
+//! 128-bit identity. Boot only reads. The clean-stop path alone commits
+//! the stopping and flushed rounds, with the sink drain between them.
+//!
+//! THE BOOT-READ SAFETY LAW: a checksum failure on any readable copy is a
+//! loud refusal, never cleared, repaired or fallen back. The operator's
+//! reset tool is the recovery path.
+
 use std::io;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
@@ -11,28 +15,46 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use vrr::ids::{CrashCounter, NodeId, SystemId};
+use vrr::ids::NodeId;
 use vrr::lifecycle::{CopyState, LifecycleStore, Marker, SuperblockCopies};
 
-use crate::ffi::{JournalSink, ViewRecord, read_marker, read_view_record, write_marker};
+use crate::ffi::{JournalSink, ViewRecord, read_view_record};
 
 #[cfg(not(target_os = "windows"))]
 use tbio::marker;
 
-/// The shared door to the committed-transition sink: the Node appends
-/// through it during operation, and the halt's `drain` forces it.
+/// The durable marker coordinates, independent of the platform backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MarkerConfig {
+    cluster: u128,
+    system: u16,
+}
+
+impl MarkerConfig {
+    pub(crate) const fn new(cluster: u128, system: u16) -> Self {
+        Self { cluster, system }
+    }
+
+    pub(crate) const fn cluster_number(self) -> u128 {
+        self.cluster
+    }
+
+    pub(crate) const fn system_identifier(self) -> u16 {
+        self.system
+    }
+}
+
+/// The shared door to the committed-transition sink.
 pub(crate) type SinkDoor = Arc<Mutex<Option<JournalSink>>>;
 
-/// Locks the sink door. A poisoned lock (a panic while held) is unlocked:
-/// the sink's state is a queue plus flags, not an invariant.
+/// Locks the sink door. A poisoned lock is unlocked: the sink's state is
+/// a queue plus flags, not an invariant.
 pub(crate) fn sink_guard(door: &SinkDoor) -> MutexGuard<'_, Option<JournalSink>> {
     door.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The stop path's durable-state write: drain the committed-transition
-/// sink to quiescence — every record the node enqueued is appended and
-/// fsynced (the AOF writer), or the journal file is fsynced (the blocking
-/// journal). A disabled sink (`None`) has nothing to drain.
+/// Drains the committed-transition sink to quiescence. A disabled sink
+/// (`None`) has nothing to drain.
 pub(crate) fn drain_sink(sink: &mut Option<JournalSink>) -> io::Result<()> {
     match sink {
         Some(JournalSink::Aof(writer)) => writer.drain(),
@@ -41,22 +63,75 @@ pub(crate) fn drain_sink(sink: &mut Option<JournalSink>) -> io::Result<()> {
     }
 }
 
-/// THE BOOT-READ SAFETY LAW's panic: a readable marker copy failed its
-/// checksum — never cleared, never repaired, never fallen back; delete
-/// the marker file to re-seed from the compatibility projection.
+/// THE BOOT-READ SAFETY LAW's refusal: a readable marker copy failed its
+/// checksum. The store is never cleared, repaired or fallen back.
 #[cfg(not(target_os = "windows"))]
-fn boot_read_checksum_panic(superblock: &Path, what: &str) -> ! {
-    panic!(
-        "BOOT-READ SAFETY LAW: {what} of {} found a bad marker checksum \
-         (the store's refusal code); the marker store is never cleared, \
-         never repaired, never fallen back — delete the marker file to \
-         re-seed from the compatibility projection",
+fn boot_read_checksum_refusal(superblock: &Path, what: &str) -> io::Error {
+    io::Error::other(format!(
+        "BOOT-READ SAFETY LAW: {what} of {} found a bad marker checksum; \
+         the marker store is never cleared, never repaired, never fallen back — \
+         use the operator's reset tool to seed a fresh record",
         superblock.display(),
-    )
+    ))
 }
 
-/// The engine marker's on-disk Zig state (`Stopping` → `Stopped`,
-/// `Stopped` → `Flushed`, the latches → `Unflushed`).
+/// The lifecycle state codes shared by the Windows single-file record
+/// and the Zig marker: `0` is unflushed, `1` stopped, `2` flushed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[cfg(any(target_os = "windows", test))]
+enum WindowsMarkerState {
+    Unflushed = 0,
+    Stopped = 1,
+    Flushed = 2,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsMarkerState {
+    const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// The Zig marker's on-disk code for this same lifecycle state.
+    #[cfg(not(target_os = "windows"))]
+    const fn zig_state(self) -> tbio::marker::MarkerState {
+        match self {
+            Self::Unflushed => tbio::marker::MarkerState::Unflushed,
+            Self::Stopped => tbio::marker::MarkerState::Stopped,
+            Self::Flushed => tbio::marker::MarkerState::Flushed,
+        }
+    }
+
+    const fn from_marker(marker: Marker) -> Self {
+        match marker {
+            Marker::Stopping => Self::Stopped,
+            Marker::Stopped => Self::Flushed,
+            Marker::Restarting | Marker::Joining => Self::Unflushed,
+        }
+    }
+
+    /// The resolved engine state this code reads as.
+    const fn engine_marker(self) -> Marker {
+        match self {
+            Self::Unflushed => Marker::Joining,
+            Self::Stopped => Marker::Stopping,
+            Self::Flushed => Marker::Stopped,
+        }
+    }
+
+    /// The only codes the single record accepts. Restarting and Joining
+    /// both read as unflushed; Stopping reads as stopped, Stopped flushed.
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Unflushed),
+            1 => Some(Self::Stopped),
+            2 => Some(Self::Flushed),
+            _ => None,
+        }
+    }
+}
+
+/// The engine marker's on-disk Zig state.
 #[cfg(not(target_os = "windows"))]
 fn zig_state(marker: Marker) -> tbio::marker::MarkerState {
     use tbio::marker::MarkerState;
@@ -67,20 +142,7 @@ fn zig_state(marker: Marker) -> tbio::marker::MarkerState {
     }
 }
 
-/// The projection's word for an engine marker (the on-disk spelling the
-/// single file has always carried).
-pub(crate) fn projection_word(marker: Marker) -> &'static str {
-    match marker {
-        Marker::Stopping => "stopped",
-        Marker::Stopped => "flushed",
-        Marker::Restarting | Marker::Joining => "unflushed",
-    }
-}
-
-/// The engine marker a resolved Zig state reads as: `flushed` proves the
-/// drain (a stopped quorum), `stopped` proves only that the halt began,
-/// `unflushed` is the running sentinel — the anchor a crash reads as a
-/// crash through.
+/// The engine marker a resolved Zig state reads as.
 #[cfg(not(target_os = "windows"))]
 fn engine_marker(state: tbio::marker::MarkerState) -> Marker {
     use tbio::marker::MarkerState;
@@ -106,8 +168,7 @@ pub(crate) fn superblock_path(state: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The engine marker's word on the bench store RPC (the engine's own
-/// vocabulary — `joining`/`restarting` are the running sentinels).
+/// The engine marker's name on the bench store RPC.
 #[cfg(unix)]
 fn marker_word(marker: Marker) -> &'static str {
     match marker {
@@ -118,8 +179,7 @@ fn marker_word(marker: Marker) -> &'static str {
     }
 }
 
-/// The engine marker a bench read reply names (the sentinels read as
-/// `Joining`).
+/// The engine marker a bench read reply names.
 #[cfg(unix)]
 fn word_marker(word: &str) -> Option<Marker> {
     match word {
@@ -134,7 +194,6 @@ fn word_marker(word: &str) -> Option<Marker> {
 /// harness driver's unix socket, one request one reply.
 #[cfg(unix)]
 struct MemBackend {
-    /// The driver's socket, one wire discipline behind one lock.
     socket: std::sync::Mutex<(UnixStream, BufReader<UnixStream>)>,
 }
 
@@ -166,7 +225,6 @@ impl MemBackend {
         })
     }
 
-    /// The reply's `ok` flag, or the driver's refusal as the store error.
     fn ack(reply: &serde_json::Value) -> io::Result<()> {
         if reply.get("ok").and_then(|ok| ok.as_bool()) == Some(true) {
             return Ok(());
@@ -181,12 +239,14 @@ impl MemBackend {
     }
 }
 
-/// The store backend: the real application's durable mechanics (`Disk`),
-/// the bench harness's force-feed (`Mem`), or the embedder's mounted
-/// fence (`Mounted`).
+/// The store backend: the application's durable record, the bench
+/// harness's force-feed, or the embedder's mounted fence.
 #[cfg(unix)]
 enum Backend {
-    Disk { state: PathBuf },
+    Disk {
+        state: PathBuf,
+        config: MarkerConfig,
+    },
     Mem(MemBackend),
     Mounted(MountedFence),
 }
@@ -194,44 +254,28 @@ enum Backend {
 /// The durable-only backend: non-unix builds carry no bench.
 #[cfg(not(unix))]
 enum Backend {
-    Disk { state: PathBuf },
+    Disk {
+        state: PathBuf,
+        config: MarkerConfig,
+    },
     Mounted(MountedFence),
 }
 
-/// The mounted fence, in both builds: the embedder's own
-/// [`LifecycleStore`], handed to [`GateStore::over`]. The mutex is the
-/// `&mut` the trait's contract names; `Send + Sync` because the node
-/// carries it the way it carries its other seams.
+/// The mounted fence, in both builds.
 type MountedFence = Mutex<Box<dyn LifecycleStore<Error = io::Error> + Send + Sync>>;
 
-/// Locks the mounted fence. A poisoned lock is unlocked: the fence's
-/// durable state is the embedder's own machine's.
+/// Locks the mounted fence. A poisoned lock is unlocked.
 fn fence_guard(
     fence: &MountedFence,
 ) -> MutexGuard<'_, Box<dyn LifecycleStore<Error = io::Error> + Send + Sync>> {
     fence.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The engine marker's name, spelled as the engine's own vocabulary —
-/// the word the marker-round schedule records.
-fn machine_word(marker: Marker) -> &'static str {
-    match marker {
-        Marker::Stopping => "Stopping",
-        Marker::Stopped => "Stopped",
-        Marker::Restarting => "Restarting",
-        Marker::Joining => "Joining",
-    }
-}
-
-/// The host's durable mechanics for the boot gate: the superblock quorum
-/// store plus the single-file projection — or the bench harness's
-/// in-memory driver store, or the embedding constructor's mounted fence
-/// ([`GateStore::over`]). The `ops` log records every marker round the
-/// machine wrote and the drain the halt forces, in write order.
+/// The host's durable mechanics for the boot gate. `ops` records every
+/// stop round and drain in write order; boot performs no commit.
 pub(crate) struct GateStore {
     backend: Backend,
     sink: SinkDoor,
-    system: u16,
     ops: Arc<Mutex<Vec<String>>>,
 }
 
@@ -239,21 +283,21 @@ impl GateStore {
     pub(crate) fn new(
         state: &Path,
         sink: SinkDoor,
+        cluster: u128,
         system: u16,
         ops: Arc<Mutex<Vec<String>>>,
     ) -> GateStore {
         GateStore {
             backend: Backend::Disk {
                 state: state.to_path_buf(),
+                config: MarkerConfig::new(cluster, system),
             },
             sink,
-            system,
             ops,
         }
     }
 
-    /// The mounted fence: the embedder's own boot-gate store, handed up
-    /// by the embedding constructor.
+    /// The mounted fence: the embedder's own lifecycle store.
     pub(crate) fn over(
         fence: Box<dyn LifecycleStore<Error = io::Error> + Send + Sync>,
         sink: SinkDoor,
@@ -262,14 +306,12 @@ impl GateStore {
         GateStore {
             backend: Backend::Mounted(Mutex::new(fence)),
             sink,
-            system: 0,
             ops,
         }
     }
 
     /// The bench-harness store: every engine call is an RPC to the
-    /// harness driver, which holds the identity's state in memory and
-    /// fails the run on an unsignalled or out-of-order call.
+    /// harness driver.
     #[cfg(unix)]
     pub(crate) fn mem(
         ctl: &Path,
@@ -279,65 +321,15 @@ impl GateStore {
         Ok(GateStore {
             backend: Backend::Mem(MemBackend::connect(ctl)?),
             sink,
-            system: 0,
             ops,
         })
     }
 
-    /// The emission gate's one durable round: the crash bump's marker
-    /// write — the next life at the running sentinel — fsync-complete
-    /// before the driver releases the first announcement. A zero half is
-    /// no identity and refuses here.
-    pub(crate) fn emission_gate(&self, identity: NodeId) -> io::Result<()> {
-        match &self.backend {
-            Backend::Disk { state } => {
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let pair = marker::NodeIdentity::from_packed(identity.0).ok_or_else(|| {
-                        io::Error::other(format!(
-                            "the identity {identity} is not spellable: \
-                             a zero half is no identity"
-                        ))
-                    })?;
-                    write_round(state, pair, marker::MarkerState::Unflushed)
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let system = identity.system_id().ok_or_else(|| {
-                        io::Error::other(format!(
-                            "the identity {identity} is not spellable: a zero half is no identity"
-                        ))
-                    })?;
-                    let counter = identity.crash_counter().ok_or_else(|| {
-                        io::Error::other(format!(
-                            "the identity {identity} is not spellable: a zero half is no identity"
-                        ))
-                    })?;
-                    write_marker(state, system.get(), counter.get(), Marker::Joining)
-                }
-            }
-            #[cfg(unix)]
-            Backend::Mem(mem) => {
-                let reply = mem.rpc(&serde_json::json!({
-                    "op": "commit",
-                    "incarnation": identity.0,
-                    "marker": "joining",
-                }))?;
-                MemBackend::ack(&reply)
-            }
-            Backend::Mounted(fence) => {
-                fence_guard(fence).commit(&uniform(identity, Marker::Joining))
-            }
-        }
-    }
-
-    /// The clean classification's view record (the stop's drain-window
-    /// write); `None` when no stop ever wrote one, or when the backend is
-    /// the mem or mounted fence.
+    /// The clean classification's view record.
     #[cfg(unix)]
     pub(crate) fn view_record(&self) -> io::Result<Option<ViewRecord>> {
         match &self.backend {
-            Backend::Disk { state } => read_view_record(state),
+            Backend::Disk { state, .. } => read_view_record(state),
             Backend::Mem(_) | Backend::Mounted(_) => Ok(None),
         }
     }
@@ -345,53 +337,42 @@ impl GateStore {
     #[cfg(not(unix))]
     pub(crate) fn view_record(&self) -> io::Result<Option<ViewRecord>> {
         match &self.backend {
-            Backend::Disk { state } => read_view_record(state),
+            Backend::Disk { state, .. } => read_view_record(state),
             Backend::Mounted(_) => Ok(None),
         }
     }
 }
 
-/// The durable read: the working quorum's verdict, or the compatibility
-/// projection's while the copies predate this routing.
-#[cfg(not(target_os = "windows"))]
-fn read_copies_disk(state: &Path, system: u16) -> io::Result<Option<SuperblockCopies>> {
-    let superblock = superblock_path(state);
-    if !superblock.exists() {
-        // The copies never existed: the single file is the boot input
-        // (the legacy migration); neither storage present is the first
-        // life, which has no durable identity yet.
-        if !state.exists() {
-            crate::trace_line!("marker.read.absent");
-            return Ok(None);
-        }
-        let (file_system, crash, marker) = match read_marker(state) {
-            Ok(pair) => pair,
-            Err(error) => {
-                crate::trace_line!("marker.read.projection-refused");
-                return Err(error);
-            }
-        };
-        if file_system != system {
-            crate::trace_line!("marker.read.cross-system");
-            return Err(io::Error::other(format!(
-                "the projection names system {file_system} but the descriptor names system {system}"
-            )));
-        }
-        // The projection's parser refuses a zero half, so the pair's
-        // constructors always succeed here.
-        let identity = NodeId::new(
-            SystemId::new(file_system).expect("the projection refuses a zero half"),
-            CrashCounter::new(crash).expect("the projection refuses a zero half"),
-        );
-        crate::trace_line!("marker.read.projection");
-        return Ok(Some(uniform(identity, marker)));
+/// The durable read: absent is the first life; otherwise the v2 record's
+/// working quorum decides clean against dirty and supplies the identity.
+fn read_copies_disk(state: &Path, config: MarkerConfig) -> io::Result<Option<SuperblockCopies>> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        read_copies_disk_zig(
+            &superblock_path(state),
+            marker::MarkerConfig::new(config.cluster_number(), config.system_identifier()),
+        )
     }
-    // An old-format marker (INCOMPATIBLE) is invalid, never converted;
-    // any other unreadable shape is an error — the boot refuses.
-    let classified = marker::classify(&superblock).map_err(|code| {
+    #[cfg(target_os = "windows")]
+    {
+        read_copies_disk_windows(state, config)
+    }
+}
+
+/// The Zig quorum read behind the platform-independent disk dispatch.
+#[cfg(not(target_os = "windows"))]
+fn read_copies_disk_zig(
+    superblock: &Path,
+    config: marker::MarkerConfig,
+) -> io::Result<Option<SuperblockCopies>> {
+    if !superblock.exists() {
+        crate::trace_line!("marker.read.absent");
+        return Ok(None);
+    }
+    let classified = marker::classify(superblock, config).map_err(|code| {
         if code == marker::CORRUPT {
-            crate::trace_line!("marker.read.corrupt");
-            boot_read_checksum_panic(&superblock, "the quorum read");
+            crate::trace_line!("marker.read.refused");
+            return boot_read_checksum_refusal(superblock, "the quorum read");
         }
         if code == marker::INCOMPATIBLE {
             crate::trace_line!("marker.read.incompatible");
@@ -399,108 +380,172 @@ fn read_copies_disk(state: &Path, system: u16) -> io::Result<Option<SuperblockCo
                 "the marker is an old-format file (FFI code {code}): invalid, never converted"
             ));
         }
-        crate::trace_line!("marker.read.torn");
+        crate::trace_line!("marker.read.failed");
         io::Error::other(format!("the marker quorum read failed (FFI code {code})"))
     })?;
     crate::trace_line!("marker.read.quorum");
     Ok(Some(uniform(
-        NodeId(classified.identity.packed()),
+        NodeId::new(u128::from_le_bytes(classified.identity.to_bytes())),
         engine_marker(classified.state),
     )))
 }
 
-/// The durable read: Windows keeps the single-file discipline.
+/// One durable stop round: the platform's forced-I/O write.
+fn commit_disk(state: &Path, config: MarkerConfig, copy: CopyState) -> io::Result<()> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let config = marker::MarkerConfig::new(config.cluster_number(), config.system_identifier());
+        commit_disk_zig(state, config, copy)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        commit_disk_windows(state, config, copy)
+    }
+}
+
+/// One durable stop round: the four-copy write with forced I/O.
+#[cfg(not(target_os = "windows"))]
+fn commit_disk_zig(state: &Path, config: marker::MarkerConfig, copy: CopyState) -> io::Result<()> {
+    let superblock = superblock_path(state);
+    marker::write(
+        &superblock,
+        config,
+        marker::NodeIdentity::new(copy.identity.0.to_le_bytes()),
+        zig_state(copy.marker),
+    )
+    .map_err(|code| {
+        if code == marker::CORRUPT {
+            crate::trace_line!("marker.write.refused");
+            return boot_read_checksum_refusal(&superblock, "the stop write");
+        }
+        io::Error::other(format!("the marker quorum write failed (FFI code {code})"))
+    })
+}
+
+/// The durable read: the Windows v2 single-file record. The repo's
+/// documented Windows exception uses this one durable file instead of
+/// the Zig four-copy store; it is never a projection or a fallback.
 #[cfg(target_os = "windows")]
-fn read_copies_disk(state: &Path, system: u16) -> io::Result<Option<SuperblockCopies>> {
-    if !state.exists() {
+fn read_copies_disk_windows(
+    state: &Path,
+    config: MarkerConfig,
+) -> io::Result<Option<SuperblockCopies>> {
+    use crate::disk::Disk;
+
+    if !crate::disk::std_disk().exists(state) {
         crate::trace_line!("marker.read.absent");
         return Ok(None);
     }
-    let (file_system, crash, marker) = match read_marker(state) {
-        Ok(pair) => pair,
-        Err(error) => {
-            crate::trace_line!("marker.read.projection-refused");
-            return Err(error);
-        }
-    };
-    if file_system != system {
-        crate::trace_line!("marker.read.cross-system");
-        return Err(io::Error::other(format!(
-            "the projection names system {file_system} but the descriptor names system {system}"
-        )));
-    }
-    let identity = NodeId::new(
-        SystemId::new(file_system).expect("the projection refuses a zero half"),
-        CrashCounter::new(crash).expect("the projection refuses a zero half"),
-    );
-    crate::trace_line!("marker.read.projection");
-    Ok(Some(uniform(identity, marker)))
+    let bytes = crate::disk::std_disk().read(state)?;
+    let (identity, state) = decode_windows_marker(&bytes, config)?;
+    crate::trace_line!("marker.read.windows-single-file");
+    Ok(Some(uniform(identity, state)))
 }
 
-/// The durable write: the quorum write, then the projection mirror.
-#[cfg(not(target_os = "windows"))]
-fn commit_disk(state: &Path, copy: CopyState) -> io::Result<()> {
-    let identity = marker::NodeIdentity::from_packed(copy.identity.0).ok_or_else(|| {
-        io::Error::other(format!(
-            "the identity {} is not spellable: a zero half is no identity",
-            copy.identity.0
-        ))
-    })?;
-    marker::write(&superblock_path(state), identity, zig_state(copy.marker)).map_err(|code| {
-        if code == marker::CORRUPT {
-            crate::trace_line!("marker.write.corrupt");
-            boot_read_checksum_panic(&superblock_path(state), "the write's read");
-        }
-        io::Error::other(format!("the marker quorum write failed (FFI code {code})"))
-    })?;
-    // The compatibility projection: only AFTER the quorum write succeeded.
-    write_marker(
-        state,
-        identity.system_identifier(),
-        identity.crash_counter(),
-        copy.marker,
-    )
-}
-
-/// The durable write: Windows keeps the single-file discipline.
+/// One durable Windows stop round. The previous record, when present,
+/// must be valid before it is replaced; a corrupt record is never
+/// repaired and a different cluster/system is never overwritten.
 #[cfg(target_os = "windows")]
-fn commit_disk(state: &Path, copy: CopyState) -> io::Result<()> {
-    let system = copy.identity.system_id().ok_or_else(|| {
-        io::Error::other(format!(
-            "the identity {} is not spellable: a zero half is no identity",
-            copy.identity.0
-        ))
-    })?;
-    let counter = copy.identity.crash_counter().ok_or_else(|| {
-        io::Error::other(format!(
-            "the identity {} is not spellable: a zero half is no identity",
-            copy.identity.0
-        ))
-    })?;
-    write_marker(state, system.get(), counter.get(), copy.marker)
+fn commit_disk_windows(state: &Path, config: MarkerConfig, copy: CopyState) -> io::Result<()> {
+    if crate::disk::std_disk().exists(state) {
+        let before = crate::disk::std_disk().read(state)?;
+        decode_windows_marker(&before, config)?;
+    }
+    let bytes = encode_windows_marker(config, copy.identity.0.to_le_bytes(), copy.marker);
+    write_windows_marker_atomic(state, &bytes)
 }
 
-/// The one durable marker round: the quorum write of `(identity,
-/// state)` with forced I/O, then the projection mirror.
-#[cfg(not(target_os = "windows"))]
-fn write_round(
-    state: &Path,
-    identity: marker::NodeIdentity,
-    round: marker::MarkerState,
-) -> io::Result<()> {
-    marker::write(&superblock_path(state), identity, round).map_err(|code| {
-        if code == marker::CORRUPT {
-            crate::trace_line!("marker.write.corrupt");
-            boot_read_checksum_panic(&superblock_path(state), "the write's read");
-        }
-        io::Error::other(format!("the marker quorum write failed (FFI code {code})"))
-    })?;
-    write_marker(
-        state,
-        identity.system_identifier(),
-        identity.crash_counter(),
-        engine_marker(round),
-    )
+/// Windows' durable-file write: temp file in the same directory,
+/// `write_all`, `sync_all`, replace-existing/write-through rename, then
+/// the parent-sync call. Windows treats directory fsync as unsupported;
+/// `MoveFileExW` supplies the write-through replacement barrier.
+#[cfg(target_os = "windows")]
+fn write_windows_marker_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::ffi::OsString;
+    use std::io::Write;
+
+    use crate::disk::{Disk, DiskFile, std_disk};
+
+    let disk = std_disk();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().unwrap_or_default();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let mut temporary = OsString::from(".");
+    temporary.push(base);
+    temporary.push(format!(".marker-tmp-{}-{unique}", std::process::id()));
+    let temporary = parent.join(temporary);
+    let result = (|| {
+        let mut file: DiskFile = disk.create_new_write(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        disk.rename(&temporary, path)?;
+        crate::ffi::sync_parent(&disk, path)
+    })();
+    if result.is_err() {
+        let _ = disk.remove_file(&temporary);
+    }
+    result
+}
+
+/// The Windows v2 single-file record layout (43 bytes, big-endian):
+/// magic/version `"LWM2"` (0..4), cluster u128 (4..20), system u16
+/// (20..22), opaque identity [u8; 16] (22..38), state u8 (38), CRC-32
+/// IEEE u32 (39..43) over bytes 0..39. The identity is copied verbatim;
+/// no system/crash interpretation or legacy conversion is involved.
+///
+/// This codec is cfg-independent so its state-table discipline can be
+/// tested on the host; only the Windows disk backend calls it.
+#[cfg(any(target_os = "windows", test))]
+fn encode_windows_marker(config: MarkerConfig, identity: [u8; 16], marker: Marker) -> [u8; 43] {
+    use crate::journal::crc32_ieee;
+
+    let mut bytes = [0u8; 43];
+    bytes[0..4].copy_from_slice(b"LWM2");
+    bytes[4..20].copy_from_slice(&config.cluster_number().to_be_bytes());
+    bytes[20..22].copy_from_slice(&config.system_identifier().to_be_bytes());
+    bytes[22..38].copy_from_slice(&identity);
+    bytes[38] = WindowsMarkerState::from_marker(marker).code();
+    let checksum = crc32_ieee(&bytes[..39]);
+    bytes[39..43].copy_from_slice(&checksum.to_be_bytes());
+    bytes
+}
+
+/// Decode the one Windows record, refusing every content mismatch.
+/// Only an absent file is `None`; every readable malformed record is an
+/// error, and no caller repairs it or selects another store. Kept
+/// cfg-independent with the encoder for host codec tests.
+#[cfg(any(target_os = "windows", test))]
+fn decode_windows_marker(bytes: &[u8], config: MarkerConfig) -> io::Result<(NodeId, Marker)> {
+    use crate::journal::crc32_ieee;
+
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Windows v2 marker: checksum, layout, state, cluster or system mismatch; \
+             the marker is never repaired or converted",
+        )
+    };
+    if bytes.len() != 43 || &bytes[0..4] != b"LWM2" {
+        return Err(invalid());
+    }
+    let stored = u32::from_be_bytes(bytes[39..43].try_into().map_err(|_| invalid())?);
+    if stored != crc32_ieee(&bytes[..39]) {
+        return Err(invalid());
+    }
+    let cluster = u128::from_be_bytes(bytes[4..20].try_into().map_err(|_| invalid())?);
+    let system = u16::from_be_bytes(bytes[20..22].try_into().map_err(|_| invalid())?);
+    if cluster != config.cluster_number() || system != config.system_identifier() {
+        return Err(invalid());
+    }
+    let mut identity = [0u8; 16];
+    identity.copy_from_slice(&bytes[22..38]);
+    let state = WindowsMarkerState::from_code(bytes[38]).ok_or_else(invalid)?;
+    Ok((
+        NodeId::new(u128::from_le_bytes(identity)),
+        state.engine_marker(),
+    ))
 }
 
 impl LifecycleStore for GateStore {
@@ -509,7 +554,7 @@ impl LifecycleStore for GateStore {
     #[cfg(unix)]
     fn read_copies(&mut self) -> Result<Option<SuperblockCopies>, Self::Error> {
         match &mut self.backend {
-            Backend::Disk { state } => read_copies_disk(state, self.system),
+            Backend::Disk { state, config } => read_copies_disk(state, *config),
             Backend::Mounted(fence) => fence_guard(fence).read_copies(),
             Backend::Mem(mem) => {
                 let reply = mem.rpc(&serde_json::json!({"op": "read"}))?;
@@ -521,21 +566,16 @@ impl LifecycleStore for GateStore {
                                 "the bench store read named an unknown verdict '{word}'"
                             ))
                         })?;
-                        let packed = reply
-                            .get("incarnation")
-                            .and_then(|i| i.as_u64())
+                        let identity = reply
+                            .get("identity")
+                            .and_then(|identity| identity.as_str())
+                            .and_then(|identity| u128::from_str_radix(identity, 16).ok())
                             .ok_or_else(|| {
                                 io::Error::other(
-                                    "the bench store read reply carried no incarnation",
+                                    "the bench store read reply carried no 128-bit identity",
                                 )
                             })?;
-                        let identity = NodeId(u32::try_from(packed).map_err(|_| {
-                            io::Error::other(
-                                "the bench store read's identity does not pack into \
-                                 the pair's thirty-two bits",
-                            )
-                        })?);
-                        Ok(Some(uniform(identity, marker)))
+                        Ok(Some(uniform(NodeId::new(identity), marker)))
                     }
                     None => Err(io::Error::other(
                         "the bench store read reply carried no verdict",
@@ -548,25 +588,24 @@ impl LifecycleStore for GateStore {
     #[cfg(not(unix))]
     fn read_copies(&mut self) -> Result<Option<SuperblockCopies>, Self::Error> {
         match &mut self.backend {
-            Backend::Disk { state } => read_copies_disk(state, self.system),
+            Backend::Disk { state, config } => read_copies_disk(state, *config),
             Backend::Mounted(fence) => fence_guard(fence).read_copies(),
         }
     }
 
     fn commit(&mut self, copies: &SuperblockCopies) -> Result<(), Self::Error> {
-        // Invariant (asserted, always): the engine's rewrites are uniform 4x.
         let copy = copies.copies[0];
         assert!(
             copies.copies.iter().all(|one| *one == copy),
-            "the boot gate's rewrites are uniform 4x"
+            "the stop rounds are uniform 4x"
         );
         let result = match &mut self.backend {
-            Backend::Disk { state } => commit_disk(state, copy),
+            Backend::Disk { state, config } => commit_disk(state, *config, copy),
             #[cfg(unix)]
             Backend::Mem(mem) => {
                 let reply = mem.rpc(&serde_json::json!({
                     "op": "commit",
-                    "incarnation": copy.identity.0,
+                    "identity": format!("{:032x}", copy.identity.0),
                     "marker": marker_word(copy.marker),
                 }))?;
                 MemBackend::ack(&reply)
@@ -579,7 +618,7 @@ impl LifecycleStore for GateStore {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(format!(
                     "commit:{}@{}",
-                    machine_word(copy.marker),
+                    marker_word_for_log(copy.marker),
                     copy.identity.0
                 ));
         }
@@ -587,12 +626,10 @@ impl LifecycleStore for GateStore {
     }
 
     fn drain(&mut self) -> Result<(), Self::Error> {
-        // The sink drain is the node's own obligation; the mounted
-        // fence's `drain` rides the same halt seat beside it.
         let result =
             drain_sink(&mut sink_guard(&self.sink)).and_then(|()| match &mut self.backend {
-                Backend::Mounted(fence) => fence_guard(fence).drain(),
                 Backend::Disk { .. } => Ok(()),
+                Backend::Mounted(fence) => fence_guard(fence).drain(),
                 #[cfg(unix)]
                 Backend::Mem(mem) => {
                     let reply = mem.rpc(&serde_json::json!({"op": "drain"}))?;
@@ -609,8 +646,186 @@ impl LifecycleStore for GateStore {
     }
 }
 
+/// The stop log's marker vocabulary, shared by every backend.
+fn marker_word_for_log(marker: Marker) -> &'static str {
+    match marker {
+        Marker::Stopping => "Stopping",
+        Marker::Stopped => "Stopped",
+        Marker::Restarting => "Restarting",
+        Marker::Joining => "Joining",
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[cfg(all(test, not(target_os = "windows")))]
+    #[test]
+    fn the_codec_matches_the_zig_state_table() {
+        for (marker, zig) in [
+            (Marker::Stopping, tbio::marker::MarkerState::Stopped),
+            (Marker::Stopped, tbio::marker::MarkerState::Flushed),
+            (Marker::Restarting, tbio::marker::MarkerState::Unflushed),
+            (Marker::Joining, tbio::marker::MarkerState::Unflushed),
+        ] {
+            assert_eq!(WindowsMarkerState::from_marker(marker).zig_state(), zig);
+            assert_eq!(
+                engine_marker(zig),
+                WindowsMarkerState::from_marker(marker).engine_marker()
+            );
+        }
+    }
+
+    #[test]
+    fn the_single_record_roundtrips_every_marker_state() {
+        let config = MarkerConfig::new(0xfedc_ba98_7654_3210_0123_4567_89ab_cdef, 42);
+        let identity = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        for (marker, state) in [
+            (Marker::Stopping, WindowsMarkerState::Stopped),
+            (Marker::Stopped, WindowsMarkerState::Flushed),
+            (Marker::Restarting, WindowsMarkerState::Unflushed),
+            (Marker::Joining, WindowsMarkerState::Unflushed),
+        ] {
+            let encoded = encode_windows_marker(config, identity, marker);
+            assert_eq!(encoded.len(), 43);
+            assert_eq!(encoded[38], state.code());
+            assert_eq!(&encoded[22..38], &identity);
+            let decoded = decode_windows_marker(&encoded, config).unwrap();
+            assert_eq!(decoded.0.0.to_le_bytes(), identity);
+            assert_eq!(decoded.1, state.engine_marker());
+        }
+    }
+
+    #[test]
+    fn every_layout_state_and_checksum_mismatch_refuses() {
+        let config = MarkerConfig::new(7, 42);
+        let valid = encode_windows_marker(config, [0x5a; 16], Marker::Stopped);
+        let mut bad_state = valid;
+        bad_state[38] = 0xff;
+        let mut bad_checksum = valid;
+        bad_checksum[22] ^= 1;
+        let mut bad_magic = valid;
+        bad_magic[3] = b'1';
+        for bytes in [
+            b"garbage".to_vec(),
+            valid[..38].to_vec(),
+            bad_state.to_vec(),
+            bad_checksum.to_vec(),
+            bad_magic.to_vec(),
+        ] {
+            assert!(decode_windows_marker(&bytes, config).is_err());
+        }
+    }
+
+    #[test]
+    fn wrong_cluster_or_system_refuses() {
+        let bytes = encode_windows_marker(MarkerConfig::new(7, 42), [0x5a; 16], Marker::Stopped);
+        assert!(decode_windows_marker(&bytes, MarkerConfig::new(8, 42)).is_err());
+        assert!(decode_windows_marker(&bytes, MarkerConfig::new(7, 43)).is_err());
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn scratch(name: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp/marker-store-windows-test");
+        let dir = root.join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).expect("the scratch dir creates");
+        dir
+    }
+
+    fn store(state: &Path, cluster: u128, system: u16) -> GateStore {
+        GateStore::new(
+            state,
+            Arc::new(Mutex::new(None)),
+            cluster,
+            system,
+            Arc::new(Mutex::new(Vec::new())),
+        )
+    }
+
+    #[test]
+    fn every_valid_state_roundtrips_through_the_store() {
+        let state = scratch("roundtrip").join("state");
+        let identity = NodeId::new(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let mut store = store(&state, 7, 42);
+        assert_eq!(LifecycleStore::read_copies(&mut store).unwrap(), None);
+        for marker in [
+            Marker::Stopping,
+            Marker::Stopped,
+            Marker::Restarting,
+            Marker::Joining,
+        ] {
+            LifecycleStore::commit(&mut store, &uniform(identity, marker)).unwrap();
+            let copies = LifecycleStore::read_copies(&mut store).unwrap().unwrap();
+            assert!(copies.copies.iter().all(|copy| copy.identity == identity
+                && copy.marker == WindowsMarkerState::from_marker(marker).engine_marker()));
+        }
+    }
+
+    #[test]
+    fn corrupt_or_mismatched_records_are_refused_without_rewrite() {
+        let valid = encode_windows_marker(MarkerConfig::new(7, 42), [0x5a; 16], Marker::Stopped);
+        let mut bad_state = valid;
+        bad_state[38] = 0xff;
+        let mut bad_checksum = valid;
+        bad_checksum[22] ^= 1;
+        for bytes in [
+            b"garbage".to_vec(),
+            valid[..38].to_vec(),
+            bad_state.to_vec(),
+            bad_checksum.to_vec(),
+        ] {
+            let state = scratch("corrupt").join("state");
+            fs::write(&state, &bytes).unwrap();
+            let mut store = store(&state, 7, 42);
+            assert!(LifecycleStore::read_copies(&mut store).is_err());
+            assert!(
+                LifecycleStore::commit(&mut store, &uniform(NodeId::new(1), Marker::Stopped),)
+                    .is_err()
+            );
+            assert_eq!(
+                fs::read(&state).unwrap(),
+                bytes,
+                "the refusal never repairs"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_cluster_or_system_never_rewrites() {
+        for (cluster, system) in [(8, 42), (7, 43)] {
+            let state = scratch("coordinates").join("state");
+            let bytes =
+                encode_windows_marker(MarkerConfig::new(7, 42), [0x5a; 16], Marker::Stopped);
+            fs::write(&state, &bytes).unwrap();
+            let mut store = store(&state, cluster, system);
+            assert!(LifecycleStore::read_copies(&mut store).is_err());
+            assert!(
+                LifecycleStore::commit(&mut store, &uniform(NodeId::new(1), Marker::Stopped),)
+                    .is_err()
+            );
+            assert_eq!(fs::read(&state).unwrap(), bytes);
+        }
+    }
+}
+
 #[cfg(all(test, not(target_os = "windows")))]
-mod tests {
+mod unix_tests {
     use super::*;
     use std::fs;
 
@@ -631,69 +846,77 @@ mod tests {
         Arc::new(Mutex::new(None))
     }
 
-    fn identity(system: u16, crash: u16) -> NodeId {
-        NodeId::new(
-            SystemId::new(system).unwrap(),
-            CrashCounter::new(crash).unwrap(),
+    fn store(state: &Path, cluster: u128, system: u16) -> GateStore {
+        GateStore::new(
+            state,
+            door(),
+            cluster,
+            system,
+            Arc::new(Mutex::new(Vec::new())),
         )
     }
 
     #[test]
     fn the_first_life_has_no_copies() {
         let state = scratch("first-life").join("state");
-        let mut store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
+        let mut store = store(&state, 0, 42);
         assert_eq!(LifecycleStore::read_copies(&mut store).unwrap(), None);
     }
 
     #[test]
-    fn the_single_file_marker_projects_to_uniform_copies() {
-        let state = scratch("projection").join("state");
-        write_marker(&state, 42, 3, Marker::Stopping).unwrap();
-        let mut store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
-        let copies = LifecycleStore::read_copies(&mut store).unwrap().unwrap();
-        assert!(
-            copies.copies.iter().all(|copy| {
-                copy.identity == identity(42, 3) && copy.marker == Marker::Stopping
-            })
-        );
-    }
-
-    #[test]
-    fn the_projection_refuses_a_cross_system_descriptor() {
-        let state = scratch("cross-system").join("state");
-        write_marker(&state, 42, 3, Marker::Stopping).unwrap();
-        let mut store = GateStore::new(&state, door(), 9, Arc::new(Mutex::new(Vec::new())));
-        let error = LifecycleStore::read_copies(&mut store).unwrap_err();
-        assert!(error.to_string().contains("system 42"), "{error}");
-    }
-
-    #[test]
-    fn the_superblock_round_reads_the_quorum() {
-        let state = scratch("superblock-round").join("state");
-        let store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
-        store.emission_gate(identity(42, 1)).unwrap();
-        assert!(superblock_path(&state).exists());
-        let mut store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
+    fn a_stop_round_preserves_the_128_bit_identity() {
+        let state = scratch("stop-round").join("state");
+        let identity = NodeId::new(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let mut store = store(&state, 0, 42);
+        LifecycleStore::commit(
+            &mut store,
+            &SuperblockCopies {
+                copies: [CopyState {
+                    identity,
+                    marker: Marker::Stopped,
+                }; 4],
+            },
+        )
+        .unwrap();
         let copies = LifecycleStore::read_copies(&mut store).unwrap().unwrap();
         assert!(
             copies
                 .copies
                 .iter()
-                .all(|copy| copy.identity == identity(42, 1))
+                .all(|copy| copy.identity == identity && copy.marker == Marker::Stopped)
         );
     }
 
     #[test]
-    fn a_corrupt_superblock_panics_the_boot() {
+    fn wrong_cluster_and_wrong_system_refuse_the_read() {
+        for (cluster, system) in [(1, 42), (0, 9)] {
+            let state = scratch("wrong-coordinates").join("state");
+            marker::write(
+                &superblock_path(&state),
+                marker::MarkerConfig::new(cluster, system),
+                marker::NodeIdentity::new(
+                    (0x0011_2233_4455_6677_8899_aabb_ccdd_eeff_u128).to_le_bytes(),
+                ),
+                marker::MarkerState::Flushed,
+            )
+            .unwrap();
+            let mut store = store(&state, 0, 42);
+            assert!(LifecycleStore::read_copies(&mut store).is_err());
+        }
+    }
+
+    #[test]
+    fn a_corrupt_superblock_refuses_the_boot_without_repair() {
         let state = scratch("corrupt").join("state");
-        let store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
-        store.emission_gate(identity(42, 1)).unwrap();
         let superblock = superblock_path(&state);
         fs::write(&superblock, b"garbage that no quorum copy survives\n").unwrap();
-        let mut store = GateStore::new(&state, door(), 42, Arc::new(Mutex::new(Vec::new())));
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            LifecycleStore::read_copies(&mut store).unwrap();
-        }));
-        assert!(outcome.is_err(), "the boot-read safety law must panic");
+        let before = fs::read(&superblock).unwrap();
+        let mut store = store(&state, 0, 42);
+        assert!(LifecycleStore::read_copies(&mut store).is_err());
+        assert_eq!(
+            fs::read(&superblock).unwrap(),
+            before,
+            "the read never repairs"
+        );
     }
 }

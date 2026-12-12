@@ -1,21 +1,18 @@
 -- The cluster deployment descriptor and THE live membership-addressing
--- scheme: a sparse, admin-assigned integer id -> {name, host, port, genesis}
--- map, one flattened JSON object per line (JSONL) so the file diffs and greps
--- like a log, not a blob.
+-- scheme: a sparse, admin-assigned integer transport id -> {system,
+-- identity, name, host, port, genesis} map, one flattened JSON object per
+-- line (JSONL) so the file diffs and greps like a log, not a blob.
 --
 -- Contract:
--- - Every entry's `id` is the replica's PROVISIONED identity: the packed
---   pair (system half, crash counter 1) — the sysadmin-assigned system
---   identifier in the high sixteen bits, the genesis life's crash
---   counter in the low sixteen. The member's marker (the durable
---   NodeIdentity pair) carries the life from there: a restarted process
---   bumps its crash counter and announces the next life's packed id —
---   the same system half, never a descriptor alias. Ids are
---   admin-assigned, sparse, and never recycled across deployments: a
---   recycled system half would alias a superseded identity. Sparse and
---   never-recycled system halves remain an operator invariant this
---   module cannot enforce across runs (no persistent id allocator); it
---   only rejects in-file duplicate ids and duplicate names.
+-- - `id` is the host transport/address id, never a protocol identity.
+--   `system` is the non-zero u16 system identifier checked against the
+--   marker on every boot. `identity` is the non-zero 128-bit genesis
+--   identity in canonical decimal-string form; Lua numbers cannot hold
+--   u128. Dirty boots mint an opaque replacement identity known only
+--   through reincarnation, while transport rows remain keyed by `id`.
+-- - Genesis lines carry identities shared identically by every replica's
+--   descriptor. Transport ids and names are unique; identities are unique
+--   within a descriptor so no two processes can claim one genesis life.
 -- - The `genesis` field marks the deployment's founding membership. The
 --   genesis lines (in line order) are the explicit genesis succession
 --   sequence the core folds as the founding configuration
@@ -25,7 +22,8 @@
 --   with `"genesis":false` — the descriptor relation between processes is a
 --   superset with the new member appended and identical line order for
 --   shared members. Running processes never reload the file; live members
---   learn a joining member's endpoint through the admin broadcast.
+--   learn a joining member's endpoint and identity through the admin
+--   broadcast.
 -- - The membership fingerprint (config.tl) is over the genesis lines only:
 --   the deployment's identity is its founding membership, stable across
 --   live superset growth and across reincarnations.
@@ -35,10 +33,92 @@
 
 local record ClusterNode
     id: integer
+    system: integer
+    identity: string
     name: string
     host: string
     port: integer
     genesis: boolean
+end
+
+local MAX_U128_TEXT = "340282366920938463463374607431768211455"
+
+local function identity_valid(text: string): boolean
+    if text:match("^[1-9][0-9]*$") == nil then
+        return false
+    end
+    return #text < #MAX_U128_TEXT or (#text == #MAX_U128_TEXT and text <= MAX_U128_TEXT)
+end
+
+-- The identity's 16-byte big-endian wire form, the same bytes the Rust
+-- adapter's C ABI takes and the peer frames carry. Lua numbers are
+-- doubles, so the conversion is byte-wise arithmetic, exact over the full
+-- range: multiply the accumulator by ten per decimal digit (encode), or
+-- divide by ten collecting remainders (decode).
+local IDENTITY_LENGTH = 16
+
+local function identity_bytes(text: string): string
+    assert(
+        identity_valid(text),
+        "cluster_config: identity must be a non-zero u128 decimal string"
+    )
+    local buf: {integer} = {}
+    for _ = 1, IDENTITY_LENGTH do
+        buf[#buf + 1] = 0
+    end
+    for index = 1, #text do
+        local carry = tonumber(text:sub(index, index), 10) as integer
+        for position = IDENTITY_LENGTH, 1, -1 do
+            local value = buf[position] * 10 + carry
+            buf[position] = value % 256
+            carry = math.floor(value / 256)
+        end
+    end
+    return string.char(
+        buf[1],
+        buf[2],
+        buf[3],
+        buf[4],
+        buf[5],
+        buf[6],
+        buf[7],
+        buf[8],
+        buf[9],
+        buf[10],
+        buf[11],
+        buf[12],
+        buf[13],
+        buf[14],
+        buf[15],
+        buf[16]
+    )
+end
+
+local function identity_text(bytes: string): string
+    if #bytes ~= IDENTITY_LENGTH or bytes:find("[^%z]") == nil then
+        return ""
+    end
+    local buf: {integer} = {bytes:byte(1, IDENTITY_LENGTH)}
+    local digits: {integer} = {}
+    local remaining = true
+    while remaining do
+        local carry = 0
+        remaining = false
+        for position = 1, IDENTITY_LENGTH do
+            local value = carry * 256 + buf[position]
+            buf[position] = math.floor(value / 10)
+            if buf[position] > 0 then
+                remaining = true
+            end
+            carry = value % 10
+        end
+        digits[#digits + 1] = carry
+    end
+    local text = ""
+    for index = #digits, 1, -1 do
+        text = text .. tostring(digits[index])
+    end
+    return text
 end
 
 local function ipv4(host: string): boolean
@@ -61,13 +141,15 @@ local function ipv4(host: string): boolean
     return count == 4 and host:find("%.") ~= nil
 end
 
--- Minimal single-line JSON encode/decode restricted to this record's five
+-- Minimal single-line JSON encode/decode restricted to this record's seven
 -- known keys. No general JSON support is needed (or wanted): a fixed,
 -- typed schema keeps this module dependency-free and trivially auditable.
 local function encode_line(node: ClusterNode): string
     return string.format(
-        '{"id":%d,"name":%s,"host":%s,"port":%d,"genesis":%s}',
+        '{"id":%d,"system":%d,"identity":%s,"name":%s,"host":%s,"port":%d,"genesis":%s}',
         node.id,
+        node.system,
+        string.format("%q", node.identity),
         string.format("%q", node.name),
         string.format("%q", node.host),
         node.port,
@@ -76,40 +158,45 @@ local function encode_line(node: ClusterNode): string
 end
 
 local function parse_line(line: string, line_no: integer): ClusterNode
-    local id_text = line:match('"id"%s*:%s*(-?%d+)')
+    local id_text = line:match('"id"%s*:%s*(%d+)')
+    local system_text = line:match('"system"%s*:%s*(%d+)')
+    local identity_text = line:match('"identity"%s*:%s*"([^"]*)"')
     local name_text = line:match('"name"%s*:%s*"([^"]*)"')
     local host_text = line:match('"host"%s*:%s*"([^"]*)"')
     local port_text = line:match('"port"%s*:%s*(%d+)')
     local genesis_text = line:match('"genesis"%s*:%s*(%a+)')
     assert(
         id_text ~= nil
+            and system_text ~= nil
+            and identity_text ~= nil
             and name_text ~= nil
             and host_text ~= nil
             and port_text ~= nil
             and genesis_text ~= nil,
         "cluster_config: line "
             .. tostring(line_no)
-            .. " must be {\"id\":N,\"name\":\"...\",\"host\":\"...\",\"port\":N,\"genesis\":bool}"
+            .. ' must be {"id":N,"system":N,"identity":"N","name":"...","host":"...","port":N,"genesis":bool}'
     )
     assert(
         genesis_text == "true" or genesis_text == "false",
         "cluster_config: line " .. tostring(line_no) .. " genesis must be true or false"
     )
     local id = tonumber(id_text) as integer
+    local system = tonumber(system_text) as integer
     local port = tonumber(port_text) as integer
-    assert(id >= 0, "cluster_config: line " .. tostring(line_no) .. " id must be >= 0")
     assert(
-        math.floor(id / 65536) >= 1,
-        "cluster_config: line "
-            .. tostring(line_no)
-            .. " id must carry a non-zero system half (the packed pair's high sixteen bits)"
+        id >= 1 and id <= 4294967295,
+        "cluster_config: line " .. tostring(line_no) .. " id must be a non-zero u32"
     )
     assert(
-        id % 65536 == 1,
+        system >= 1 and system <= 65535,
+        "cluster_config: line " .. tostring(line_no) .. " system must be 1..65535"
+    )
+    assert(
+        identity_valid(identity_text),
         "cluster_config: line "
             .. tostring(line_no)
-            .. " id must be the provisioned identity (system half << 16) | 1: the descriptor"
-            .. " names the genesis life, the marker's crash counter carries the life from there"
+            .. " identity must be a non-zero u128 decimal string"
     )
     assert(
         name_text:match("^[%w_-]+$") ~= nil,
@@ -125,6 +212,8 @@ local function parse_line(line: string, line_no: integer): ClusterNode
     )
     return {
         id = id,
+        system = system,
+        identity = identity_text,
         name = name_text,
         host = host_text,
         port = port,
@@ -133,14 +222,14 @@ local function parse_line(line: string, line_no: integer): ClusterNode
 end
 
 -- Parses JSONL text: one node per non-blank, non-comment (#...) line.
--- Rejects duplicate ids and duplicate names. Sparseness and never-recycled
--- ids are an operator invariant this module cannot enforce across runs
--- (that would need persistent id-allocator state); it only rejects
--- in-file duplicates.
+-- Rejects duplicate transport ids, systems, names and identities. Recycling
+-- any of them across deployments would alias an addressing row or a life.
 local function parse_jsonl(text: string): {ClusterNode}
     local nodes: {ClusterNode} = {}
     local seen_ids: {integer: boolean} = {}
+    local seen_systems: {integer: boolean} = {}
     local seen_names: {string: boolean} = {}
+    local seen_identities: {string: boolean} = {}
     local line_no = 0
     for line in (text .. "\n"):gmatch("([^\n]*)\n") do
         line_no = line_no + 1
@@ -148,21 +237,17 @@ local function parse_jsonl(text: string): {ClusterNode}
         if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
             local node = parse_line(trimmed, line_no)
             assert(
-                not seen_ids[node.id],
-                "cluster_config: duplicate id "
-                    .. tostring(node.id)
-                    .. " at line "
-                    .. tostring(line_no)
-            )
-            assert(
-                not seen_names[node.name],
-                "cluster_config: duplicate name "
-                    .. node.name
-                    .. " at line "
+                not seen_ids[node.id]
+                    and not seen_systems[node.system]
+                    and not seen_names[node.name]
+                    and not seen_identities[node.identity],
+                "cluster_config: duplicate id, system, name or identity at line "
                     .. tostring(line_no)
             )
             seen_ids[node.id] = true
+            seen_systems[node.system] = true
             seen_names[node.name] = true
+            seen_identities[node.identity] = true
             table.insert(nodes, node)
         end
     end
@@ -202,9 +287,9 @@ local function genesis_members(nodes: {ClusterNode}): {ClusterNode}
 end
 
 -- The superset relation between two deployments' descriptors: every genesis
--- line of the second appears, in order, as a line of the first (ids, names
--- and endpoints identical). A live superset growth appends joining members;
--- shared lines never move or change.
+-- line of the second appears, in order, as a line of the first (transport id,
+-- system, identity, name and endpoint identical). A live superset growth
+-- appends joining members; shared lines never move or change.
 local function superset_of(larger: {ClusterNode}, smaller: {ClusterNode}): boolean
     local cursor = 1
     for _, node in ipairs(smaller) do
@@ -214,6 +299,8 @@ local function superset_of(larger: {ClusterNode}, smaller: {ClusterNode}): boole
             cursor = cursor + 1
             if
                 candidate.id == node.id
+                and candidate.system == node.system
+                and candidate.identity == node.identity
                 and candidate.name == node.name
                 and candidate.host == node.host
                 and candidate.port == node.port
@@ -238,6 +325,9 @@ end
 
 return {
     ClusterNode = ClusterNode,
+    identity_valid = identity_valid,
+    identity_bytes = identity_bytes,
+    identity_text = identity_text,
     parse_jsonl = parse_jsonl,
     encode_jsonl = encode_jsonl,
     encode_line = encode_line,

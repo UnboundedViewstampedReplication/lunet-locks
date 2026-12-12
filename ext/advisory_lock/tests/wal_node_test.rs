@@ -15,6 +15,10 @@ unsafe extern "C" {
         members_data: *const u8,
         own_len: usize,
         own_data: *const u8,
+        cluster_w0: u32,
+        cluster_w1: u32,
+        cluster_w2: u32,
+        cluster_w3: u32,
         state_len: usize,
         state_data: *const u8,
         journal_dir_len: usize,
@@ -27,6 +31,10 @@ unsafe extern "C" {
         members_data: *const u8,
         own_len: usize,
         own_data: *const u8,
+        cluster_w0: u32,
+        cluster_w1: u32,
+        cluster_w2: u32,
+        cluster_w3: u32,
         state_len: usize,
         state_data: *const u8,
         aof_dir_len: usize,
@@ -43,6 +51,7 @@ unsafe extern "C" {
         node: *mut c_void,
         out_status: *mut u32,
         out_leader: *mut u32,
+        out_leader_known: *mut u32,
         out_era: *mut u32,
         out_view: *mut u32,
     ) -> i32;
@@ -84,8 +93,10 @@ fn members() -> String {
         .iter()
         .map(|system| {
             format!(
-                "{}:{}\0",
-                (*system << 16) | 1,
+                "{}:{}:{}:{}\0",
+                *system,
+                0x0011_2233_4455_6677_8899_aabb_ccdd_ee00u128 + u128::from(*system),
+                system,
                 (b'a' + (*system - 1) as u8) as char
             )
         })
@@ -111,6 +122,10 @@ impl AbiNode {
                 members.as_ptr(),
                 name.len(),
                 name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
                 state_text.len(),
                 state_text.as_ptr(),
                 0,
@@ -137,6 +152,10 @@ impl AbiNode {
                 members.as_ptr(),
                 name.len(),
                 name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
                 state_text.len(),
                 state_text.as_ptr(),
                 dir_text.len(),
@@ -183,10 +202,18 @@ impl AbiNode {
         unsafe {
             let mut status = 0u32;
             let mut leader = 0u32;
+            let mut leader_known = 0u32;
             let mut era = 0u32;
             let mut view = 0u32;
             assert_eq!(
-                lunet_lock_node_status(self.handle, &mut status, &mut leader, &mut era, &mut view),
+                lunet_lock_node_status(
+                    self.handle,
+                    &mut status,
+                    &mut leader,
+                    &mut leader_known,
+                    &mut era,
+                    &mut view,
+                ),
                 0
             );
             leader
@@ -463,6 +490,10 @@ fn the_aof_mount_serves_stops_and_leaves_the_series() {
             members.as_ptr(),
             1,
             b"a".as_ptr(),
+            0,
+            0,
+            0,
+            0,
             state_text.len(),
             state_text.as_ptr(),
             0,

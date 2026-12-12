@@ -156,7 +156,8 @@ implementations mount onto the tested core without the machinery changing.
 An embedder mounts its environment on a real node through one public door,
 `Node::open_with_seams`, beside the defaulting entry points and never
 instead of them. Its parameters after the C ABI's own grammar — the member
-descriptor, the local member's name, the state path, the journal directory
+descriptor, the local member's name, the cluster number, the state path,
+the journal directory
 and roll threshold, the primary timeout — are the four things the machinery
 is written against, and nothing else:
 
@@ -169,17 +170,21 @@ is written against, and nothing else:
   applied commit.
 - **`fence: Option<Box<dyn LifecycleStore<Error = io::Error> + Send + Sync>>`** —
   the boot fence, the boot gate's marker store and the fourth touch point.
-  `None` keeps the industrial default: the superblock quorum store over
-  the state path, the Zig engine's quorum-of-copies construction with the
-  single-file projection mirror. `Some(store)` mounts the embedder's own
-  `LifecycleStore`: the boot's classification reads it, the marker
-  machine's rounds — the first-life latch, the halt's `Stopping` round
-  and its drain-proven `Stopped` round, the crashed boot's deferred
-  latch — go through its `commit`, and the halt's drain rides its `drain`
-  beside the event journal's own drain. What an embedder mounts is the
+  `None` keeps the industrial default: the marker quorum store over
+  the state path, the Zig engine's quorum-of-copies construction — four
+  Aegis-checksummed records carrying the cluster number, the system
+  identifier, the opaque 128-bit identity, and the lifecycle state, with
+  no projection file beside them. `Some(store)` mounts the embedder's own
+  `LifecycleStore`: the boot's classification reads it, and the marker
+  machine's rounds — the halt's `Stopping` round and its drain-proven
+  `Stopped` round — go through its `commit`, and the halt's drain rides its
+  `drain` beside the event journal's own drain. The boot itself commits
+  nothing: there is no first-life latch and no crashed-boot deferred
+  latch, so a mounted fence sees exactly the halt's two rounds and the
+  drain. What an embedder mounts is the
   `LifecycleStore` itself, the trait the boot-gate chapter defines; the
-  marker-round schedule and the projection mechanics stay the machinery's
-  and are never the embedder's to rewrite. A mounted fence reports
+  marker-round schedule stays the machinery's
+  and is never the embedder's to rewrite. A mounted fence reports
   `io::Error`, the object shape's pinned failure type.
 
 The trait names hang off `spi`, the seam's front door: `LifecycleStore` is

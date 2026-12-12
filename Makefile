@@ -89,8 +89,8 @@ sh-smoke:
 # `tl.loader()`, which installs its searcher ahead of the plain-Lua one, so
 # a `tools/lib/?.tl` entry would let a tooling module shadow the production
 # module that shares its name.
-teal-suite: build
-	LUA_PATH="$(abspath build)/?.lua;$(CURDIR)/?.tl;;" $(TESTED) tests
+teal-suite: build lunet-runtime
+	LUNET_RUN=$(abspath $(LUNET_RUN)) LUA_PATH="$(abspath build)/?.lua;$(CURDIR)/?.tl;;" $(TESTED) tests
 
 check: build lint ext-test teal-suite example-check example-test sh-check sh-smoke
 	$(CYAN) check $(TEAL_SOURCES)

@@ -21,21 +21,28 @@ const MEMBERSHIP_DOMAIN: &[u8] = b"lunet-advisory-lock/membership/v3\x00";
 /// restarted replica's addressing notice.
 const REINCARNATION_TAG: u32 = 13;
 /// The core's `Reincarnation` frame, stated once and pinned by the
-/// round-trip test against the core's own `Message::pack`: 20-byte header
+/// round-trip test against the core's own `Message::pack` (the
+/// `wire_roundtrip_test.rs` reincarnation test): 20-byte header
 /// (tag, era, view, slot) + 1-byte body discriminant (= 13) +
-/// `old: NodeId(u32)` + `new: NodeId(u32)` + `committed: Slot(u64)` +
-/// `prepared: Slot(u64)` — 45 bytes total. The host's obligation (upstream
-/// PR #72): the announcement is attributed to the bumped identity, and
-/// the remap is what discharges it — this parser is what arms the remap.
-const REINCARNATION_BYTES: usize = 20 + 1 + 4 + 4 + 8 + 8;
+/// `system: u16` + 1-byte old-present flag + `old: NodeId` (16 bytes,
+/// only when the flag is set) + `new: NodeId` (16 bytes) +
+/// `committed: Slot(u64)` + `prepared: Slot(u64)` — 72 bytes with the old
+/// identity, 56 without. The host's obligation (upstream PR #72): the
+/// announcement is attributed to the bumped identity, and the remap is
+/// what discharges it — this parser is what arms the remap.
+const REINCARNATION_BYTES: usize = 20 + 1 + 2 + 1 + 16 + 16 + 8 + 8;
 
 /// The `Reincarnation(old, new)` pair inside a VRR payload: the core's
 /// 20-byte big-endian header (tag, era, view, slot), then the 1-byte body
-/// discriminant at offset 20 (it mirrors the header tag), then the body
-/// fields at offsets 21 (`old`), 25 (`new`), 29 (`committed`), 37
-/// (`prepared`) — the exact frame `vrr::message::Message::pack` emits for
-/// `Body::Reincarnation`.
-pub fn reincarnation_pair(payload: &[u8]) -> Option<(u32, u32)> {
+/// discriminant at offset 20 (it mirrors the header tag), then the
+/// `system` word at 21, the old-present flag at 23, the old identity at
+/// 24 (16 bytes), the new identity at 40, and the `committed` and
+/// `prepared` slots — the exact frame `vrr::message::Message::pack`
+/// emits for `Body::Reincarnation`. `None` when the frame carries no old
+/// identity (a first boot with nothing to remap) or the bytes are not
+/// the frame: the remap needs the pair, and a frame without one is the
+/// joiner's path, not the remap's.
+pub fn reincarnation_pair(payload: &[u8]) -> Option<(u128, u128)> {
     if payload.len() != REINCARNATION_BYTES {
         return None;
     }
@@ -45,8 +52,11 @@ pub fn reincarnation_pair(payload: &[u8]) -> Option<(u32, u32)> {
     if payload[20] != REINCARNATION_TAG as u8 {
         return None;
     }
-    let old = u32::from_be_bytes(payload[21..25].try_into().ok()?);
-    let new = u32::from_be_bytes(payload[25..29].try_into().ok()?);
+    if payload[23] == 0 {
+        return None;
+    }
+    let old = u128::from_be_bytes(payload[24..40].try_into().ok()?);
+    let new = u128::from_be_bytes(payload[40..56].try_into().ok()?);
     Some((old, new))
 }
 

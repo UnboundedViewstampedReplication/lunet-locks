@@ -5,7 +5,7 @@ its third packet kind, alongside the opaque VRR traffic and the
 application packets. They cover configuration discovery, not identity
 rejoin: a node whose *configuration knowledge* is stale — including one
 that cannot yet address the members it remembers — learns the live
-membership through snapshots, while the `Reincarnation(old, new)` wire
+membership through snapshots, while the `Reincarnation { system, old }` wire
 body keeps solving identity rejoin. Neither replaces the other.
 
 Snapshots are **advisory evidence and never a consensus mechanism**.
@@ -144,8 +144,8 @@ loss window the AOF writer carries, and nothing depends on the file for
 safety. A sidecar that does not parse is ignored entirely at boot: the
 model falls back to the descriptor and discovery re-learns. The sidecar
 sits beside the durable identity marker, whose authoritative storage —
-the quorum-of-copies superblock and the single-file compatibility
-projection — [architecture](architecture.md) specifies.
+the quorum-of-copies superblock — [architecture](architecture.md)
+specifies.
 
 ## Boundaries
 

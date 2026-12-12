@@ -1,3 +1,3 @@
-{"id":65537,"name":"n1","host":"127.0.0.1","port":46201,"genesis":true}
-{"id":131073,"name":"n2","host":"127.0.0.1","port":46202,"genesis":true}
-{"id":196609,"name":"n3","host":"127.0.0.1","port":46203,"genesis":true}
+{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":46201,"genesis":true}
+{"id":131073,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":46202,"genesis":true}
+{"id":196609,"system":3,"identity":"340282366920938463463374607431768211453","name":"n3","host":"127.0.0.1","port":46203,"genesis":true}

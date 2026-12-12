@@ -9,16 +9,12 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 
 use lunet_advisory_lock::disk::{Disk, std_disk};
-use tbio::marker::{self, CopyInfo};
+use tbio::marker::{self, CopyInfo, MarkerConfig, MarkerState, NodeIdentity};
 
 const PREFIX: &str = "lunet_locks_nuke";
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_NOINPUT: i32 = 66;
-
-/// The documented alias for the on-disk running sentinel (`unflushed`):
-/// the contract's word for the state the process operates under.
-const RUNNING_ALIAS: &str = "running";
 
 #[derive(Parser)]
 #[command(
@@ -28,26 +24,24 @@ const RUNNING_ALIAS: &str = "running";
               confirmed operator action."
 )]
 struct Args {
-    /// The marker's state path (the single-file projection's path; the
-    /// superblock copies live beside it as `<state>.superblock`).
+    /// The node's state path; the marker file is `<state>.superblock`.
     state: PathBuf,
 
-    /// Reset target state: `running` (the on-disk `unflushed` sentinel),
-    /// `unflushed`, `stopped`, or `flushed`.
+    /// Reset target state: `unflushed`, `stopped`, or `flushed`.
     #[arg(long)]
     set_state: Option<String>,
 
-    /// Reset target system identifier; defaults to the working quorum's
-    /// resolved identity, and requires `--set-crash` alongside when it
-    /// does not resolve.
+    /// Cluster number for a reset; required with every reset field.
+    #[arg(long)]
+    cluster: Option<u128>,
+
+    /// System identifier for a reset.
     #[arg(long)]
     set_system: Option<u16>,
 
-    /// Reset target crash counter (the life's number, one-indexed);
-    /// defaults to the working quorum's resolved identity, and requires
-    /// `--set-system` alongside when it does not resolve.
+    /// Opaque 128-bit identity for a reset, as 32 hexadecimal digits.
     #[arg(long)]
-    set_crash: Option<u16>,
+    set_identity: Option<String>,
 
     /// Skip the interactive y/n review (the ONLY override; the flag IS
     /// the consent).
@@ -67,15 +61,16 @@ fn main() -> std::process::ExitCode {
 
 fn run(args: &Args) -> i32 {
     let disk = std_disk();
-    let writing = args.set_state.is_some() || args.set_system.is_some() || args.set_crash.is_some();
+    let writing = args.set_state.is_some()
+        || args.cluster.is_some()
+        || args.set_system.is_some()
+        || args.set_identity.is_some();
     let superblock = superblock_path(&args.state);
 
-    // Not-found (print-only): a one-line stderr error, EX_NOINPUT, no
-    // stdout data; a write over a fresh path is the store's seeding path.
-    if !writing && !disk.exists(&args.state) && !disk.exists(&superblock) {
+    if !writing && !disk.exists(&superblock) {
         eprintln!(
             "{PREFIX}: {}: no such file or directory",
-            args.state.display()
+            superblock.display()
         );
         return EXIT_NOINPUT;
     }
@@ -87,59 +82,40 @@ fn run(args: &Args) -> i32 {
             return EXIT_FAILURE;
         }
     };
-
+    let copies = marker::inspect(&superblock).unwrap_or_default();
     if !args.quiet {
-        print_dump(&*disk, args, &superblock, geometry);
+        print_dump(&*disk, &superblock, geometry, &copies);
     }
-
     if !writing {
         return 0;
     }
 
-    let copies = marker::inspect(&superblock).unwrap_or_default();
-
-    // The reset target: the named pair, else the working quorum's
-    // resolved one; with no valid copy, the operator names both halves.
-    let resolved = copies
-        .iter()
-        .filter(|copy| copy.readable == 1 && copy.valid_checksum == 1)
-        .max_by_key(|copy| copy.sequence)
-        .and_then(|copy| copy.identity());
-    let (system, crash) = match (args.set_system, args.set_crash) {
-        (Some(system), Some(crash)) => (system, crash),
-        (None, None) => match resolved {
-            Some(identity) => (identity.system_identifier(), identity.crash_counter()),
-            None => {
-                eprintln!(
-                    "{PREFIX}: no --set-system/--set-crash given and no valid copy resolves \
-                     an identity; the operator names the pair"
-                );
-                return EXIT_USAGE;
-            }
-        },
-        _ => {
-            eprintln!("{PREFIX}: --set-system and --set-crash name the identity pair together");
-            return EXIT_USAGE;
-        }
+    let (Some(cluster), Some(system), Some(identity)) =
+        (args.cluster, args.set_system, args.set_identity.as_deref())
+    else {
+        eprintln!("{PREFIX}: a reset requires --cluster, --set-system and --set-identity together");
+        return EXIT_USAGE;
     };
-    let identity = match marker::NodeIdentity::new(system, crash) {
+    if system == 0 {
+        eprintln!("{PREFIX}: the system identifier must be nonzero");
+        return EXIT_USAGE;
+    }
+    let identity = match parse_identity(identity) {
         Some(identity) => identity,
         None => {
             eprintln!(
-                "{PREFIX}: the identity pair ({system}, {crash}) is not spellable: \
-                 a zero half is no identity"
+                "{PREFIX}: --set-identity must be 32 hexadecimal digits naming a nonzero value"
             );
             return EXIT_USAGE;
         }
     };
-
     let state = match &args.set_state {
         Some(name) => match resolve_state_name(name) {
             Some(state) => state,
             None => {
                 eprintln!(
                     "{PREFIX}: unknown state {name:?}; the lifecycle states are \
-                     running | unflushed | stopped | flushed"
+                     unflushed | stopped | flushed"
                 );
                 return EXIT_USAGE;
             }
@@ -148,30 +124,21 @@ fn run(args: &Args) -> i32 {
             .iter()
             .filter(|copy| copy.readable == 1 && copy.valid_checksum == 1)
             .max_by_key(|copy| copy.sequence)
-            .and_then(|copy| marker::MarkerState::from_code(copy.state))
-            .unwrap_or(marker::MarkerState::Unflushed),
-    };
-    let word = match marker::state_name(state.code()) {
-        Some(word) => word,
-        None => {
-            eprintln!("{PREFIX}: the target state has no name in the shared table");
-            return EXIT_FAILURE;
-        }
+            .and_then(|copy| MarkerState::from_code(copy.state))
+            .unwrap_or(MarkerState::Unflushed),
     };
 
     if !args.quiet {
         println!("reset plan:");
         println!(
-            "  superblock copies <- fresh format: identity=(system {system}, crash {crash}) \
-             state={word} (4x, forced I/O, verified)"
+            "  superblock copies <- fresh format: cluster={cluster} system={system} \
+             identity={} state={} (4x, forced I/O, verified)",
+            hex_identity(identity),
+            state.name(),
         );
-        println!("  projection        <- \"{system} {crash} {word}\\n\"");
         println!();
     }
-
     if !args.dangerously_skip_review {
-        // The prompt lives on STDERR (POSIX `rm -i`); anything but y/Y
-        // declines — the default is NO, and a decline is not an error.
         eprint!("{PREFIX}: proceed with the reset? [y/N] ");
         let _ = std::io::stderr().flush();
         let mut answer = String::new();
@@ -181,41 +148,53 @@ fn run(args: &Args) -> i32 {
         }
     }
 
-    // A commanded reset over a corrupt block IS the command: no
-    // rotted-store refusal. NO reprint of what it wrote.
-    if let Err(code) = marker::format(&superblock, identity, state) {
-        eprintln!(
-            "{PREFIX}: the reset failed (FFI code {code}; -1 = the named pair is unspellable \
-             or the state is outside the lifecycle, -7 = storage)"
-        );
-        return EXIT_FAILURE;
-    }
-    if let Err(message) = write_projection(&*disk, &args.state, system, crash, word) {
-        eprintln!("{PREFIX}: the projection write failed: {message}");
+    if let Err(code) = marker::format(
+        &superblock,
+        MarkerConfig::new(cluster, system),
+        identity,
+        state,
+    ) {
+        eprintln!("{PREFIX}: the reset failed (FFI code {code})");
         return EXIT_FAILURE;
     }
     0
 }
 
-/// The `--set-state` argument resolved through the shared const tables,
-/// plus the documented alias `running` for the on-disk `unflushed`
-/// sentinel.
-fn resolve_state_name(name: &str) -> Option<marker::MarkerState> {
-    if name == RUNNING_ALIAS {
-        return Some(marker::MarkerState::Unflushed);
+fn parse_identity(text: &str) -> Option<NodeIdentity> {
+    let digits = text.strip_prefix("0x").unwrap_or(text);
+    if digits.len() != 32 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
-    let index = marker::STATE_NAMES.iter().position(|word| *word == name)?;
-    marker::MarkerState::from_code(index as u32)
+    let mut bytes = [0u8; 16];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digits[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    if bytes == [0u8; 16] {
+        return None;
+    }
+    Some(NodeIdentity::new(bytes))
 }
 
-fn print_dump(disk: &dyn Disk, args: &Args, superblock: &Path, geometry: marker::Geometry) {
-    println!("marker state: {}", args.state.display());
-    println!("superblock copies: {}", superblock.display());
-    println!();
-    match read_projection(disk, &args.state) {
-        Some(line) => println!("projection ({}): {line}", args.state.display()),
-        None => println!("projection ({}): absent", args.state.display()),
-    }
+fn hex_identity(identity: NodeIdentity) -> String {
+    identity
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn resolve_state_name(name: &str) -> Option<MarkerState> {
+    let index = marker::STATE_NAMES.iter().position(|word| *word == name)?;
+    MarkerState::from_code(index as u32)
+}
+
+fn print_dump(
+    disk: &dyn Disk,
+    superblock: &Path,
+    geometry: marker::Geometry,
+    _copies: &[CopyInfo],
+) {
+    println!("marker state: {}", superblock.display());
     println!();
     match marker::inspect(superblock) {
         Ok(copies) => {
@@ -248,7 +227,6 @@ fn print_copies(
             continue;
         }
         if copy.valid_checksum == 0 {
-            // Corrupt garbage never prints as fake decimal facts: hex only.
             let hex = raw
                 .as_deref()
                 .and_then(|bytes| zone_head_hex(bytes, slot, geometry))
@@ -256,32 +234,25 @@ fn print_copies(
             println!("copy {slot}: CORRUPT (BAD CHECKSUM) raw=0x{hex}…");
             continue;
         }
-        let state = match marker::state_name(copy.state) {
-            Some(word) => word.to_owned(),
-            None => "INVALID STATE CODE".to_owned(),
-        };
+        let state = marker::state_name(copy.state).unwrap_or("INVALID STATE CODE");
         let state_string = raw
             .as_deref()
             .map(|bytes| on_block_state_string(bytes, slot, geometry))
             .unwrap_or_else(|| "<unreadable>".to_owned());
-        let identity = match copy.identity() {
-            Some(identity) => format!(
-                "system={} crash={}",
-                identity.system_identifier(),
-                identity.crash_counter()
-            ),
-            None => format!("INVALID (packed 0x{:08x})", copy.node),
-        };
         println!(
             "copy {slot}: checksum=valid sequence={} state={state} state_string=\"{state_string}\" \
-             identity={identity} checksum=0x{:016x}{:016x}",
-            copy.sequence, copy.checksum_hi, copy.checksum_lo,
+             identity={} checksum=0x{:016x}{:016x}",
+            copy.sequence,
+            hex_identity(
+                copy.identity()
+                    .expect("a checksum-valid copy carries an identity")
+            ),
+            copy.checksum_hi,
+            copy.checksum_lo,
         );
     }
 }
 
-/// The overall verdict the law demands: the store's state SAID in one
-/// line, computed from the copies.
 fn verdict(copies: &[CopyInfo]) -> String {
     let corrupt: Vec<usize> = copies
         .iter()
@@ -306,7 +277,7 @@ fn verdict(copies: &[CopyInfo]) -> String {
         && readable.windows(2).all(|pair| {
             pair[0].sequence == pair[1].sequence
                 && pair[0].state == pair[1].state
-                && pair[0].node == pair[1].node
+                && pair[0].identity() == pair[1].identity()
         });
     if unanimous {
         "verdict: OK".to_owned()
@@ -315,7 +286,6 @@ fn verdict(copies: &[CopyInfo]) -> String {
     }
 }
 
-/// The zone head's hex dump (the first 16 bytes).
 fn zone_head_hex(bytes: &[u8], slot: usize, geometry: marker::Geometry) -> Option<String> {
     let start = geometry.copy_size.checked_mul(slot)?;
     let head = bytes.get(start..)?.iter().take(16);
@@ -327,8 +297,6 @@ fn zone_head_hex(bytes: &[u8], slot: usize, geometry: marker::Geometry) -> Optio
     Some(hex)
 }
 
-/// The on-block state string (the fixed-width, space-padded name at the
-/// store's state-string offset): the same bytes a raw hexdump reads.
 fn on_block_state_string(bytes: &[u8], slot: usize, geometry: marker::Geometry) -> String {
     let start = match geometry
         .copy_size
@@ -351,54 +319,23 @@ fn superblock_path(state: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn read_projection(disk: &dyn Disk, state: &Path) -> Option<String> {
-    disk.read_to_string(state)
-        .ok()
-        .map(|text| text.trim_end().to_string())
-}
-
-/// The projection write with the adapter's durability discipline:
-/// fsync, rename, dir-sync; every failure surfaces as an error.
-fn write_projection(
-    disk: &dyn Disk,
-    state: &Path,
-    system: u16,
-    crash: u16,
-    word: &str,
-) -> Result<(), String> {
-    let parent = state.parent().unwrap_or_else(|| Path::new("."));
-    let base = state.file_name().unwrap_or_default();
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let temporary = parent.join(format!(
-        ".{}.tmp-{}-{unique}",
-        base.to_string_lossy(),
-        std::process::id()
-    ));
-    let line = format!("{system} {crash} {word}\n");
-    if let Err(err) = (|| -> std::io::Result<()> {
-        let mut file = disk.create_new_write(&temporary)?;
-        file.write_all(line.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })() {
-        let _ = disk.remove_file(&temporary);
-        return Err(format!("{}: {err}", temporary.display()));
-    }
-    if let Err(err) = disk.rename(&temporary, state) {
-        let _ = disk.remove_file(&temporary);
-        return Err(format!(
-            "{} -> {}: {err}",
-            temporary.display(),
-            state.display()
-        ));
-    }
-    if let Some(dir) = parent.to_str() {
-        let _ = disk.sync_path(Path::new(dir));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod zone_head_hex_test {}
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_identity_parses_exactly_128_bits() {
+        let identity = parse_identity("00112233445566778899aabbccddeeff").expect("valid identity");
+        assert_eq!(
+            identity.to_bytes(),
+            [
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff
+            ]
+        );
+        assert!(parse_identity("0x00112233445566778899aabbccddeeff").is_some());
+        assert!(parse_identity("00112233445566778899aabbccddee").is_none());
+        assert!(parse_identity("00112233445566778899aabbccddeefg").is_none());
+        assert!(parse_identity("00000000000000000000000000000000").is_none());
+    }
+}

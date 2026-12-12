@@ -1,5 +1,5 @@
 use vrr::configuration::SystemOperation;
-use vrr::ids::{Ballot, Era, NodeId, OperationId, Slot, View};
+use vrr::ids::{Ballot, Era, NodeId, OperationId, Slot, SystemId, View};
 use vrr::invariant::header_slot_role;
 use vrr::journal::{LogEntry, Payload};
 use vrr::message::{Body, Message};
@@ -7,7 +7,9 @@ use vrr::wire::{Malformed, Pack, Tag, Unpack, UnpackError};
 
 const HEADER: usize = 20;
 const DISC: usize = 1;
-const NODE: usize = 4;
+const NODE: usize = 16;
+const ERA: usize = 4;
+const SYSTEM_ENTRY: usize = SLOT + ERA + 1 + 1;
 const SLOT: usize = 8;
 
 fn system_entry(op: &SystemOperation) -> LogEntry {
@@ -105,7 +107,7 @@ fn prepare_roundtrips_at_its_exact_length() {
         bytes.len(),
         // header 20 + disc 1 + entry (8 slot + 4 era + 1 disc + 16 id +
         // 4 prefix + 5 payload) + 8 committed frontier.
-        HEADER + DISC + (SLOT + NODE + 1 + 16 + 4 + 5) + SLOT,
+        HEADER + DISC + (SLOT + ERA + 1 + 16 + 4 + 5) + SLOT,
         "the exact normative length (W3)"
     );
 }
@@ -175,7 +177,8 @@ fn do_view_change_roundtrips_at_its_exact_length() {
             evidence: vrr::message::EvidenceKind::Planned,
             era_proof: vrr::message::EraProof {
                 op: SystemOperation::Join {
-                    node: NodeId(0x0002_0001),
+                    node: NodeId::new(0x0002_0001),
+                    system: SystemId::new(2).expect("system two"),
                     position: 4,
                 },
                 committed_at: Slot(2),
@@ -187,8 +190,8 @@ fn do_view_change_roundtrips_at_its_exact_length() {
         bytes.len(),
         // header 20 + disc 1 + retained 8 + accepted 8 + committed 8 +
         // suffix (4 count + 14 entry: 8 + 4 + 1 + 1 Double) + evidence 1
-        // + era proof (9 Join + 8 slot).
-        HEADER + DISC + SLOT + SLOT + SLOT + (4 + 14) + 1 + (9 + SLOT),
+        // + era proof (1 disc + 2 system + 16 identity + 4 position + 8 slot).
+        HEADER + DISC + SLOT + SLOT + SLOT + (4 + SYSTEM_ENTRY) + 1 + 1 + (2 + NODE + 4 + SLOT),
         "the exact normative length (W3)"
     );
 }
@@ -208,7 +211,8 @@ fn start_view_roundtrips_at_its_exact_length() {
             committed: Slot(6),
             era_proof: vrr::message::EraProof {
                 op: SystemOperation::Join {
-                    node: NodeId(0x0002_0001),
+                    node: NodeId::new(0x0002_0001),
+                    system: SystemId::new(2).expect("system two"),
                     position: 4,
                 },
                 committed_at: Slot(2),
@@ -219,8 +223,9 @@ fn start_view_roundtrips_at_its_exact_length() {
     assert_eq!(
         bytes.len(),
         // header 20 + disc 1 + suffix (4 count + 14 entry: 8 + 4 + 1 + 1
-        // Void) + accepted 8 + committed 8 + era proof (9 Join + 8 slot).
-        HEADER + DISC + (4 + 14) + SLOT + SLOT + (9 + SLOT),
+        // Void) + accepted 8 + committed 8 + era proof (1 disc + 2 system +
+        // 16 identity + 4 position + 8 slot) and the era-proof discriminator.
+        HEADER + DISC + (4 + SYSTEM_ENTRY) + SLOT + SLOT + 1 + (2 + NODE + 4 + SLOT),
         "the exact normative length (W3)"
     );
 }
@@ -245,47 +250,53 @@ fn new_state_roundtrips_at_its_exact_length() {
         bytes.len(),
         // header 20 + disc 1 + entries (4 count + 14 entry) + through 8 +
         // committed 8 + more 1.
-        HEADER + DISC + (4 + 14) + SLOT + SLOT + 1,
+        HEADER + DISC + (4 + SYSTEM_ENTRY) + SLOT + SLOT + 1,
         "the exact normative length (W3)"
     );
 }
 
 #[test]
-fn the_reincarnation_frame_is_45_bytes_and_roundtrips() {
-    let message = Message {
-        header: vrr::wire::Header {
-            tag: Tag::Reincarnation,
-            view: ballot(),
-            slot: Slot::NONE,
-        },
-        body: Body::Reincarnation {
-            old: NodeId(0x0001_0001),
-            new: NodeId(0x0001_0002),
-            committed: Slot::NONE,
-            prepared: Slot::NONE,
-        },
-    };
-    let bytes = roundtrips(message);
-    assert_eq!(
-        bytes.len(),
-        HEADER + DISC + NODE + NODE + SLOT + SLOT,
-        "the 45-byte reincarnation frame"
-    );
-    assert_eq!(bytes.len(), 45);
-    let decoded = Message::unpack_from(&bytes).expect("the frame unpacks");
-    let Body::Reincarnation {
-        old,
-        new,
-        committed,
-        prepared,
-    } = decoded.body
-    else {
-        panic!("the body survives as a Reincarnation");
-    };
-    assert_eq!(old, NodeId(0x0001_0001));
-    assert_eq!(new, NodeId(0x0001_0002));
-    assert_eq!(committed, Slot::NONE);
-    assert_eq!(prepared, Slot::NONE);
+fn the_reincarnation_frame_carries_system_and_optional_old_identity() {
+    let old = NodeId::new(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+    let new = NodeId::new(0x00ff_eedd_ccbb_aa99_8877_6655_4433_2211);
+    for old in [Some(old), None] {
+        let message = Message {
+            header: vrr::wire::Header {
+                tag: Tag::Reincarnation,
+                view: ballot(),
+                slot: Slot::NONE,
+            },
+            body: Body::Reincarnation {
+                system: SystemId::new(7).expect("system seven"),
+                old,
+                new,
+                committed: Slot::NONE,
+                prepared: Slot::NONE,
+            },
+        };
+        let bytes = roundtrips(message);
+        assert_eq!(
+            bytes.len(),
+            HEADER + DISC + 2 + 1 + old.map_or(0, |_| NODE) + NODE + SLOT + SLOT,
+            "the reincarnation frame carries the system and optional old identity"
+        );
+        let decoded = Message::unpack_from(&bytes).expect("the frame unpacks");
+        let Body::Reincarnation {
+            system,
+            old: decoded_old,
+            new: decoded_new,
+            committed,
+            prepared,
+        } = decoded.body
+        else {
+            panic!("the body survives as a Reincarnation");
+        };
+        assert_eq!(system, SystemId::new(7).expect("system seven"));
+        assert_eq!(decoded_old, old);
+        assert_eq!(decoded_new, new);
+        assert_eq!(committed, Slot::NONE);
+        assert_eq!(prepared, Slot::NONE);
+    }
 }
 
 #[test]

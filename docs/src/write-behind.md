@@ -36,7 +36,7 @@ compiled and tested by `make ext-test` and the WAL node tests.
 One framed file per life, written beside the marker files:
 
 1. **The sync-start marker**: a checksummed record naming the life (the
-   identity pair) and the committed frontier the state corresponds to.
+   opaque 128-bit identity) and the committed frontier the state corresponds to.
 2. **The live-lock records**: the table's live locks, each checksummed.
 3. **The end marker**: a checksummed record that closes the frame. The
    end marker vouches for completeness: a frame without it is a torn
@@ -82,12 +82,12 @@ and the frame is never read.
 The boot fence classifies the start, and the classification chooses the
 path ([the ruling](decisions.md)). **Clean** (the marker reads flushed):
 the node reads its frame, validates it whole — the start and end markers
-agree, every record's checksum holds, the life pair matches the marker's —
+agree, every record's checksum holds, the identity matches the marker's —
 rebuilds the lock table from it, and rejoins the cluster for the protocol
 state, which comes from the live peers as ever. A clean boot with a bad
 frame is a contradiction the operator must see: refuse on any
 disagreement, never repair in place; the refusal path is the operator's.
-**Dirty**: the node reincarnates under a bumped identity and never reads
+**Dirty**: the node reincarnates under a freshly minted identity and never reads
 the frame; the lock table comes back from the live nodes' memory. The
 frame restores the locks; the peers restore the protocol. Neither crosses
 into the other's lane.

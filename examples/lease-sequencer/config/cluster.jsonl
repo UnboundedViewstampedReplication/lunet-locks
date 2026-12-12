@@ -3,10 +3,10 @@
 # + 1000, assigned by run.sh). Genesis lines (one per DC) are the founding
 # membership in line order; the second node of each DC joins the live
 # cluster through the join verb and is appended after the genesis lines.
-{"id":65537,"name":"dc1-node1","host":"127.0.0.1","port":41101,"genesis":true}
-{"id":131073,"name":"dc2-node1","host":"127.0.0.1","port":41102,"genesis":true}
-{"id":196609,"name":"dc3-node1","host":"127.0.0.1","port":41103,"genesis":true}
-{"id":262145,"name":"dc1-node2","host":"127.0.0.1","port":41104,"genesis":false}
-{"id":327681,"name":"dc2-node2","host":"127.0.0.1","port":41105,"genesis":false}
-{"id":393217,"name":"dc3-node2","host":"127.0.0.1","port":41106,"genesis":false}
-{"id":458753,"name":"dc3-node3","host":"127.0.0.1","port":41107,"genesis":false}
+{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"dc1-node1","host":"127.0.0.1","port":41101,"genesis":true}
+{"id":131073,"system":2,"identity":"340282366920938463463374607431768211454","name":"dc2-node1","host":"127.0.0.1","port":41102,"genesis":true}
+{"id":196609,"system":3,"identity":"340282366920938463463374607431768211453","name":"dc3-node1","host":"127.0.0.1","port":41103,"genesis":true}
+{"id":262145,"system":4,"identity":"340282366920938463463374607431768211452","name":"dc1-node2","host":"127.0.0.1","port":41104,"genesis":false}
+{"id":327681,"system":5,"identity":"340282366920938463463374607431768211451","name":"dc2-node2","host":"127.0.0.1","port":41105,"genesis":false}
+{"id":393217,"system":6,"identity":"340282366920938463463374607431768211450","name":"dc3-node2","host":"127.0.0.1","port":41106,"genesis":false}
+{"id":458753,"system":7,"identity":"340282366920938463463374607431768211449","name":"dc3-node3","host":"127.0.0.1","port":41107,"genesis":false}

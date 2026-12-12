@@ -8,11 +8,15 @@ newline-delimited JSON over TCP, and uses expiring leases rather than
 mandatory locking. A small Rust adapter drives the core and owns the lock
 state machine; the service process is LuaJIT and libuv (Lunet). Protocol
 state lives in quorum memory under `Stability::Volatile`; the only bytes a
-replica persists locally are its durable state file, which carries the
-replica's incarnation.
+replica persists locally are its lifecycle marker — the quorum-of-copies
+superblock carrying the cluster number, the system identifier, the opaque
+128-bit identity, and the lifecycle state — plus, on a clean stop, the view
+record and the lock table's flush.
 
 Membership comes from a JSONL deployment descriptor: a sparse,
-admin-assigned set of integer ids that are never recycled, with the
+admin-assigned set of integer transport ids that are never recycled,
+each line carrying its non-zero system identifier and the genesis
+life's 128-bit identity, with the
 descriptor's genesis lines, in line order, as the founding membership and
 the genesis succession sequence. Membership changes are live operations:
 the four admin verbs — `join`, `increment`, `decrement`, `leave` — ride the
@@ -25,12 +29,16 @@ never an error.
 Termination follows the uVR termination obligations. A graceful stop —
 SIGTERM or SIGINT on the embedded-sequencer hosts, `lunet_lock_node_stop`
 through the C ABI — closes the wire before any marker write, writes the
-`stopped` marker, drains the committed-transition sink to quiescence, and
-writes `flushed` only after the drain; the next boot continues under the
-same incarnation with no resurrection. A process killed outright
-(SIGKILL) leaves the running sentinel behind and reincarnates on its next
-boot: the run-sheets' node kills therefore use `kill -9` wherever crash
-semantics are what is being exercised.
+identity's `stopped` marker round and the era/view record, drains the
+committed-transition sink to quiescence, flushes the lock table
+alongside, and writes `flushed` only after the drain; the next boot
+resumes under the same identity, era, and view with no resurrection.
+Startup writes nothing: no boot-time marker round exists. A process
+killed outright (SIGKILL) therefore leaves its last record untouched,
+and the next boot's marker read classifies the start dirty and
+reincarnates under a freshly minted random 128-bit identity: the
+run-sheets' node kills therefore use `kill -9` wherever crash semantics
+are what is being exercised.
 
 Run a three-replica smoke test with the project-local Lunet runtime:
 

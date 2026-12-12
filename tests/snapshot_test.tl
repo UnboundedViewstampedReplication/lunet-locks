@@ -8,6 +8,8 @@ tested.test(
         local function voter(id: integer, weight: integer): Member
             return {
                 id = id,
+                system = id,
+                identity = tostring(id),
                 weight = weight,
                 endpoint = "127.0.0.1:" .. tostring(7000 + id),
             }
@@ -80,6 +82,8 @@ tested.test(
         local function voter(id: integer, weight: integer): Member
             return {
                 id = id,
+                system = id,
+                identity = tostring(id),
                 weight = weight,
                 endpoint = "127.0.0.1:" .. tostring(7000 + id),
             }
@@ -93,7 +97,9 @@ tested.test(
             voter(9, 0),
         }
         local function outcome(members: {Member}, action: string, id: integer): string
-            local changed, updated = snapshot.apply_change(members, action, id, "")
+            local changed, updated = snapshot.apply_change(
+                members, action, id, 0, "", ""
+            )
             local model: Model = {era = 1, slot = 0, members = updated}
             return tostring(changed)
                 .. "/"
@@ -137,6 +143,80 @@ tested.test(
                     .. tostring(snapshot.voting_members(with_learner))
                     .. ":"
                     .. tostring(snapshot.VOTING_MINIMUM),
+            }
+        )
+    end
+)
+
+tested.test(
+    "snapshot and sidecar codecs preserve system and a full-width identity",
+    function()
+        local snapshot = require("snapshot")
+        local identity = "340282366920938463463374607431768211455"
+        local members: {snapshot.SnapshotMember} = {
+            {
+                id = 1,
+                system = 1,
+                identity = identity,
+                weight = 1,
+                endpoint = "127.0.0.1:7001",
+            },
+            {
+                id = 4294967295,
+                system = 65535,
+                identity = "170141183460469231731687303715884105728",
+                weight = 0,
+                endpoint = "127.0.0.1:7002",
+            },
+        }
+        local snap: snapshot.Snapshot = {era = 2, slot = 0, members = members}
+        local valid, decoded = snapshot.decode_response(snapshot.encode_response(snap))
+        local sidecar_valid, sidecar = snapshot.decode_sidecar(
+            snapshot.encode_sidecar(snap)
+        )
+        tested.assert(
+            {
+                given = "two members with full-width opaque identities",
+                should = "round-trip identity and system in both wire and sidecar",
+                expected = "true:true:2:0:1:"
+                    .. identity
+                    .. ":4294967295:65535:170141183460469231731687303715884105728:true:true",
+                actual = tostring(valid)
+                    .. ":"
+                    .. tostring(sidecar_valid)
+                    .. ":"
+                    .. tostring(decoded.era)
+                    .. ":"
+                    .. tostring(decoded.slot)
+                    .. ":"
+                    .. tostring(decoded.members[1].system)
+                    .. ":"
+                    .. decoded.members[1].identity
+                    .. ":"
+                    .. tostring(decoded.members[2].id)
+                    .. ":"
+                    .. tostring(decoded.members[2].system)
+                    .. ":"
+                    .. decoded.members[2].identity
+                    .. ":"
+                    .. tostring(sidecar.members[1].identity == identity)
+                    .. ":"
+                    .. tostring(sidecar.members[2].system == 65535),
+            }
+        )
+        local joined, updated = snapshot.apply_change(
+            {members[1]}, "join", 2, 65535, identity, "127.0.0.1:7002"
+        )
+        tested.assert(
+            {
+                given = "a join carrying an explicit system and identity",
+                should = "record both on the new weight-zero member",
+                expected = "true:65535:" .. identity,
+                actual = tostring(joined)
+                    .. ":"
+                    .. tostring(updated[2].system)
+                    .. ":"
+                    .. updated[2].identity,
             }
         )
     end

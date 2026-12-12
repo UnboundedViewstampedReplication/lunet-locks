@@ -169,11 +169,12 @@ exactly the same level as the lock verbs — the TCP client channel has no
 separate authentication, and any client that can acquire locks can propose
 membership changes to the leader.
 
-A `join` names the new member's id, name, and client-or-peer endpoint; the
-other three name only the id:
+A `join` names the new member's transport id, system identifier, 128-bit
+identity, name, and client-or-peer endpoint; the
+other three name only the transport id:
 
 ```json
-{"action":"join","message_id":"03030303-0303-0303-0303-030303030303","id":404,"name":"n4","endpoint":"127.0.0.1:27104"}
+{"action":"join","message_id":"03030303-0303-0303-0303-030303030303","id":404,"system":404,"identity":"340282366920938463463374607431768211449","name":"n4","endpoint":"127.0.0.1:27104"}
 {"action":"increment","message_id":"03030303-0303-0303-0303-030303030304","id":404}
 {"action":"decrement","message_id":"03030303-0303-0303-0303-030303030305","id":404}
 {"action":"leave","message_id":"03030303-0303-0303-0303-030303030306","id":404}
@@ -211,4 +212,6 @@ weight 0), wait for that era to commit, then `leave` — a leave of a member
 above weight 0 is refused, and a `decrement` or `leave` that would leave
 fewer than three voters is refused at the leader's admission with the
 `voting-floor` acknowledgment. Ids are the deployment descriptor's
-admin-assigned, never-recycled member ids.
+admin-assigned, never-recycled transport ids; the join's `system` is the
+new member's non-zero system identifier and its `identity` the member's
+non-zero 128-bit identity as a decimal string.
