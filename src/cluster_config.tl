@@ -43,11 +43,17 @@ end
 
 local MAX_U128_TEXT = "340282366920938463463374607431768211455"
 
+-- Whether a digits-only decimal text names a u128, zero included: the
+-- range check every decimal u128 gate in the tree runs.
+local function u128_digits_valid(text: string): boolean
+    return #text < #MAX_U128_TEXT or (#text == #MAX_U128_TEXT and text <= MAX_U128_TEXT)
+end
+
 local function identity_valid(text: string): boolean
     if text:match("^[1-9][0-9]*$") == nil then
         return false
     end
-    return #text < #MAX_U128_TEXT or (#text == #MAX_U128_TEXT and text <= MAX_U128_TEXT)
+    return u128_digits_valid(text)
 end
 
 -- The identity's 16-byte big-endian wire form, the same bytes the Rust
@@ -325,6 +331,7 @@ end
 
 return {
     ClusterNode = ClusterNode,
+    u128_digits_valid = u128_digits_valid,
     identity_valid = identity_valid,
     identity_bytes = identity_bytes,
     identity_text = identity_text,

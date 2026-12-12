@@ -194,11 +194,7 @@ local function cluster_number(value: string): string
         digits = "0"
     end
     assert(
-        #digits < #advisory_lock.MAX_U128_TEXT
-            or (
-                #digits == #advisory_lock.MAX_U128_TEXT
-                and digits <= advisory_lock.MAX_U128_TEXT
-            ),
+        cluster_config.u128_digits_valid(digits),
         "server: --cluster must be a non-negative decimal u128"
     )
     return digits

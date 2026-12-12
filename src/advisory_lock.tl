@@ -82,14 +82,13 @@ local RECONFIGURE_INCREMENT = 2
 local RECONFIGURE_LEAVE = 3
 local RECONFIGURE_DECREMENT = 4
 local POSITION_APPEND = 4294967295
-local MAX_U128_TEXT = "340282366920938463463374607431768211455"
-local IDENTITY_BYTES = 16
-
-local record Cluster
-    words: {integer}
-end
-
-local function cluster_words(text: string): Cluster
+-- The cluster coordinate as the four u32 words the C ABI takes: the
+-- number's own 16-byte big-endian wire form, grouped limb by limb, so
+-- the words compose back to the exact decimal the operator wrote. The
+-- byte-wise decimal-to-binary conversion is exact over the full u128
+-- range (Lua numbers are doubles, so no whole-number arithmetic rides
+-- this path).
+local function cluster_words(text: string): {integer}
     assert(
         text:match("^[0-9]+$") ~= nil,
         "advisory_lock: cluster must be a non-negative decimal integer"
@@ -99,19 +98,20 @@ local function cluster_words(text: string): Cluster
         digits = "0"
     end
     assert(
-        #digits < #MAX_U128_TEXT
-            or (#digits == #MAX_U128_TEXT and digits <= MAX_U128_TEXT),
-        "advisory_lock: cluster exceeds u128"
+        cluster_config.u128_digits_valid(digits), "advisory_lock: cluster exceeds u128"
     )
-    local words: {integer} = {0, 0, 0, 0}
-    local index = 4
-    for finish = #digits, 1, -1 do
-        local start = math.max(1, finish - 8)
-        words[index] = tonumber(digits:sub(start, finish), 10) as integer
-        index = index - 1
-        finish = start
+    if digits == "0" then
+        return {0, 0, 0, 0}
     end
-    return {words = words}
+    local bytes = cluster_config.identity_bytes(digits)
+    local words: {integer} = {}
+    for limb = 1, 4 do
+        local base = (limb - 1) * 4
+        words[limb] = bytes:byte(base + 1) * 16777216 + bytes:byte(
+            base + 2
+        ) * 65536 + bytes:byte(base + 3) * 256 + bytes:byte(base + 4)
+    end
+    return words
 end
 
 local errors: {integer: string} = {
@@ -216,8 +216,6 @@ end
 local native = load_native()
 
 local record advisory_lock
-    MAX_U128_TEXT: string
-
     record Node
         _handle: any
         _kind: {number}
@@ -668,7 +666,7 @@ function Node:close(): boolean
     return true
 end
 
-local M: advisory_lock = {MAX_U128_TEXT = MAX_U128_TEXT}
+local M: advisory_lock = {}
 
 -- The ABI member buffer carries explicit rows, one NUL-separated
 -- "<transport-u32>:<identity-u128>:<system-u16>:<name>[:j]" entry per
@@ -749,7 +747,7 @@ function M.new(
     journal_roll_bytes: integer
 ): Node
     local packed = pack_members(members)
-    local cluster = cluster_words(cluster_text).words
+    local cluster = cluster_words(cluster_text)
     assert(own:find("\0", 1, true) == nil, "advisory_lock: own member contains NUL")
     assert(
         state_path ~= "" and state_path:find("\0", 1, true) == nil,
@@ -803,7 +801,7 @@ function M.new_aof(
     flush_ms: integer
 ): Node
     local packed = pack_members(members)
-    local cluster = cluster_words(cluster_text).words
+    local cluster = cluster_words(cluster_text)
     assert(own:find("\0", 1, true) == nil, "advisory_lock: own member contains NUL")
     assert(
         state_path ~= "" and state_path:find("\0", 1, true) == nil,

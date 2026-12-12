@@ -424,3 +424,237 @@ impl Disk for StdDisk {
 pub fn std_disk() -> Arc<dyn Disk> {
     Arc::new(StdDisk)
 }
+
+/// One [`Disk`] operation, named for a forwarding seam's observers: the
+/// create recorder and the gate see every operation as it passes through
+/// a [`ForwardDisk`] toward the inner disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskOp {
+    CreateDirAll,
+    RemoveDirAll,
+    Rename,
+    RemoveFile,
+    Read,
+    ReadToString,
+    Exists,
+    FileLen,
+    ReadDir,
+    SyncPath,
+    OpenRead,
+    OpenReadWrite,
+    OpenReadAppend,
+    OpenOrCreateWrite,
+    OpenOrCreateAppend,
+    CreateNewWrite,
+    CreateNewAppend,
+    CreateNewReadWrite,
+}
+
+impl DiskOp {
+    /// The operation's own name, the call site's spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::CreateDirAll => "create_dir_all",
+            Self::RemoveDirAll => "remove_dir_all",
+            Self::Rename => "rename",
+            Self::RemoveFile => "remove_file",
+            Self::Read => "read",
+            Self::ReadToString => "read_to_string",
+            Self::Exists => "exists",
+            Self::FileLen => "file_len",
+            Self::ReadDir => "read_dir",
+            Self::SyncPath => "sync_path",
+            Self::OpenRead => "open_read",
+            Self::OpenReadWrite => "open_read_write",
+            Self::OpenReadAppend => "open_read_append",
+            Self::OpenOrCreateWrite => "open_or_create_write",
+            Self::OpenOrCreateAppend => "open_or_create_append",
+            Self::CreateNewWrite => "create_new_write",
+            Self::CreateNewAppend => "create_new_append",
+            Self::CreateNewReadWrite => "create_new_read_write",
+        }
+    }
+
+    /// Whether the operation is one of the three `create_new_*` calls —
+    /// the staging writes an observing seam records.
+    pub const fn is_create(self) -> bool {
+        matches!(
+            self,
+            Self::CreateNewWrite | Self::CreateNewAppend | Self::CreateNewReadWrite
+        )
+    }
+}
+
+/// The staging-create recorder: visited with each `create_new_*` path,
+/// before the inner call.
+pub type CreateRecorder = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// The forwarding gate: consulted before every operation; an error fails
+/// the operation without reaching the inner disk.
+pub type DiskGate = Arc<dyn Fn(DiskOp) -> io::Result<()> + Send + Sync>;
+
+/// A disk that forwards every operation to its inner disk unchanged —
+/// the one forwarding seam, shared by this crate's observing test disks
+/// and by embedders that only need to watch or gate the traffic. The
+/// `on_create` observer visits each `create_new_*` path before the inner
+/// call; the `gate` consults before every operation and fails it without
+/// reaching the inner disk when it errors. Absent observers are a plain
+/// forward.
+pub struct ForwardDisk<T> {
+    /// The disk every operation forwards to.
+    pub inner: T,
+    /// The staging-write recorder: visited before each `create_new_*`
+    /// inner call, with the staged path.
+    on_create: Option<CreateRecorder>,
+    /// The refusal gate: consulted before every inner call; an error
+    /// fails the operation in its place.
+    gate: Option<DiskGate>,
+}
+
+impl<T> ForwardDisk<T> {
+    /// A plain forward: every operation reaches the inner disk unchanged.
+    pub fn new(inner: T) -> Self {
+        Self {
+            inner,
+            on_create: None,
+            gate: None,
+        }
+    }
+
+    /// A forward that records the three `create_new_*` staging writes on
+    /// the observer, before each inner call.
+    pub fn recording_creates(inner: T, on_create: Arc<dyn Fn(&Path) + Send + Sync>) -> Self {
+        Self {
+            inner,
+            on_create: Some(on_create),
+            gate: None,
+        }
+    }
+
+    /// A forward whose every operation consults the gate first; a gate
+    /// error fails the operation without reaching the inner disk.
+    pub fn gated(inner: T, gate: DiskGate) -> Self {
+        Self {
+            inner,
+            on_create: None,
+            gate: Some(gate),
+        }
+    }
+
+    fn admit(&self, op: DiskOp) -> io::Result<()> {
+        match &self.gate {
+            Some(gate) => gate(op),
+            None => Ok(()),
+        }
+    }
+
+    fn note_create(&self, path: &Path) {
+        if let Some(on_create) = &self.on_create {
+            on_create(path);
+        }
+    }
+}
+
+impl<T: Clone> Clone for ForwardDisk<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            on_create: self.on_create.clone(),
+            gate: self.gate.clone(),
+        }
+    }
+}
+
+impl<T: Disk> Disk for ForwardDisk<T> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.admit(DiskOp::CreateDirAll)?;
+        self.inner.create_dir_all(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.admit(DiskOp::RemoveDirAll)?;
+        self.inner.remove_dir_all(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.admit(DiskOp::Rename)?;
+        self.inner.rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.admit(DiskOp::RemoveFile)?;
+        self.inner.remove_file(path)
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.admit(DiskOp::Read)?;
+        self.inner.read(path)
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        self.admit(DiskOp::ReadToString)?;
+        self.inner.read_to_string(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.admit(DiskOp::Exists).is_ok() && self.inner.exists(path)
+    }
+
+    fn file_len(&self, path: &Path) -> io::Result<u64> {
+        self.admit(DiskOp::FileLen)?;
+        self.inner.file_len(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DiskDirEntry>> {
+        self.admit(DiskOp::ReadDir)?;
+        self.inner.read_dir(path)
+    }
+
+    fn sync_path(&self, path: &Path) -> io::Result<()> {
+        self.admit(DiskOp::SyncPath)?;
+        self.inner.sync_path(path)
+    }
+
+    fn open_read(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::OpenRead)?;
+        self.inner.open_read(path)
+    }
+
+    fn open_read_write(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::OpenReadWrite)?;
+        self.inner.open_read_write(path)
+    }
+
+    fn open_read_append(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::OpenReadAppend)?;
+        self.inner.open_read_append(path)
+    }
+
+    fn open_or_create_write(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::OpenOrCreateWrite)?;
+        self.inner.open_or_create_write(path)
+    }
+
+    fn open_or_create_append(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::OpenOrCreateAppend)?;
+        self.inner.open_or_create_append(path)
+    }
+
+    fn create_new_write(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::CreateNewWrite)?;
+        self.note_create(path);
+        self.inner.create_new_write(path)
+    }
+
+    fn create_new_append(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::CreateNewAppend)?;
+        self.note_create(path);
+        self.inner.create_new_append(path)
+    }
+
+    fn create_new_read_write(&self, path: &Path) -> io::Result<DiskFile> {
+        self.admit(DiskOp::CreateNewReadWrite)?;
+        self.note_create(path);
+        self.inner.create_new_read_write(path)
+    }
+}

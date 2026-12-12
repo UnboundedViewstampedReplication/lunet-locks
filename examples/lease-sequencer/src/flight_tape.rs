@@ -42,14 +42,6 @@ use crate::tape::TapeLine;
 use serde_json::Map;
 use std::path::Path;
 
-/// The reader's own commit identity: the commit hash this build was
-/// compiled from (the build script's stamp). Recordings whose header
-/// commit differs are refused.
-pub const READER_COMMIT: &str = env!("FLIGHT_COMMIT");
-
-/// The recording format this reader understands.
-pub const FLIGHT_FORMAT: u64 = 1;
-
 /// The recording's kinds the tape extraction renders as wire frames.
 pub const WIRE_KINDS: [&str; 3] = ["receive-in", "request-in", "emit"];
 
@@ -63,83 +55,22 @@ pub struct FlightEvent {
     pub detail: serde_json::Value,
 }
 
-/// The reader path's failures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FlightError {
-    Io(String),
-    MissingHeader,
-    UnknownFormat(u64),
-    CommitMismatch { recorded: String, reader: String },
-}
+/// The reader path's failures: the ext crate's own verdicts, aliased so
+/// this module's callers keep the tape-side name.
+pub use lunet_advisory_lock::flight_header::FlightReadError as FlightError;
 
-impl std::fmt::Display for FlightError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FlightError::Io(error) => write!(f, "flight recording read failed: {error}"),
-            FlightError::MissingHeader => {
-                write!(f, "flight recording opens on no flight-header line")
-            }
-            FlightError::UnknownFormat(version) => {
-                write!(
-                    f,
-                    "flight recording format {version} is unknown to this reader"
-                )
-            }
-            FlightError::CommitMismatch { recorded, reader } => write!(
-                f,
-                "flight recording was recorded by commit {recorded}; this reader is \
-                 commit {reader} — a recording is readable ONLY by the code as-at \
-                 its commit (check out {recorded} to read it)"
-            ),
-        }
-    }
-}
+/// One recording's header, and the reader and commit gate that parse
+/// it: the ext crate's one reader — the same verdicts on every tape
+/// consumer in the tree (a header missing its `format` field is
+/// `UnknownFormat(0)`, and the node id is the full 128-bit identity,
+/// never truncated).
+pub use lunet_advisory_lock::flight_header::{
+    FLIGHT_FORMAT, FlightHeader, check_commit, read_header,
+};
 
-impl std::error::Error for FlightError {}
-
-/// One recording's header: the commit facts the reader gate runs on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlightHeader {
-    pub commit: String,
-    pub dirty: bool,
-    pub node: u32,
-    pub format: u64,
-}
-
-/// Reads the recording's header: its FIRST line.
-pub fn read_header(path: &Path) -> Result<FlightHeader, FlightError> {
-    let text = std::fs::read_to_string(path).map_err(|error| FlightError::Io(error.to_string()))?;
-    let first = text.lines().next().ok_or(FlightError::MissingHeader)?;
-    let value: serde_json::Value =
-        serde_json::from_str(first).map_err(|_| FlightError::MissingHeader)?;
-    if value.get("kind").and_then(|kind| kind.as_str()) != Some("flight-header") {
-        return Err(FlightError::MissingHeader);
-    }
-    let format = value["format"].as_u64().ok_or(FlightError::MissingHeader)?;
-    if format != FLIGHT_FORMAT {
-        return Err(FlightError::UnknownFormat(format));
-    }
-    Ok(FlightHeader {
-        commit: value["commit"]
-            .as_str()
-            .ok_or(FlightError::MissingHeader)?
-            .to_string(),
-        dirty: value["dirty"].as_bool().unwrap_or(false),
-        node: value["node"].as_u64().unwrap_or(0) as u32,
-        format,
-    })
-}
-
-/// The commit gate: the recorded commit must be THIS reader's commit.
-pub fn check_commit(header: &FlightHeader, reader_commit: &str) -> Result<(), FlightError> {
-    if header.commit != reader_commit {
-        return Err(FlightError::CommitMismatch {
-            recorded: header.commit.clone(),
-            reader: reader_commit.to_string(),
-        });
-    }
-    Ok(())
-}
+/// The reader's own commit identity: the build's stamp, shared with the
+/// native reader. Recordings whose header commit differs are refused.
+pub const READER_COMMIT: &str = lunet_advisory_lock::flight_header::FLIGHT_COMMIT;
 
 /// Parses every event line after the header. A mangled line is skipped
 /// and counted — the honest reader never guesses.
@@ -250,7 +181,7 @@ fn keeps_endpoints(from: &str, to: &str, options: &FlightTapeOptions) -> bool {
 /// One event's tape line: `from,to,{json}`, the scenario engine's shape.
 /// `None` when the event carries no frame bytes (the internal events with
 /// `--kinds internal` still render — their JSON is the detail itself).
-pub fn event_tape_line(event: &FlightEvent, own_node: u32) -> Option<TapeLine> {
+pub fn event_tape_line(event: &FlightEvent, own_node: u128) -> Option<TapeLine> {
     use lunet_advisory_lock::journal;
     use lunet_advisory_lock::{output_kind_name, replication_state_name};
     let own = own_node.to_string();
@@ -373,7 +304,7 @@ pub fn stream_recording(
         );
     }
     if let Some(node) = options.node
-        && header.node != node
+        && header.node != u128::from(node)
     {
         return Err(FlightError::Io(format!(
             "the recording is node {}'s, not node {node}'s",

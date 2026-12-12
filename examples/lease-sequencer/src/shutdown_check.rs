@@ -187,14 +187,6 @@ fn explicit_ts(line: &str) -> Option<u64> {
     None
 }
 
-fn marker_word(state: MarkerState) -> &'static str {
-    match state {
-        MarkerState::Flushed => "flushed",
-        MarkerState::Stopped => "stopped",
-        MarkerState::Unflushed => "unflushed",
-    }
-}
-
 /// The node's own system identifier, as its boot logs recorded it: the
 /// `node-provisioned` record's `system` field (the descriptor row the
 /// node booted under — the same identifier the marker store wrote).
@@ -299,7 +291,7 @@ impl MarkerCopy {
         if let Some(classified) = self.classified {
             render.push_str(&format!(
                 " classifies {} at identity {}",
-                marker_word(classified.state),
+                classified.state.name(),
                 render_identity(classified),
             ));
         }
@@ -628,7 +620,7 @@ classification (code {code})",
                     "INCONSISTENCY [{token}] marker-without-stop-record: the \
 superblock classifies {} at identity {} for {} but no log carries a \
 drained-and-flushed stop record for this node",
-                    marker_word(classified.state),
+                    classified.state.name(),
                     render_identity(classified),
                     display_rel(&copy.base, root),
                 ));

@@ -76,82 +76,102 @@ fn boot_read_checksum_refusal(superblock: &Path, what: &str) -> io::Error {
     ))
 }
 
-/// The lifecycle state codes shared by the Windows single-file record
-/// and the Zig marker: `0` is unflushed, `1` stopped, `2` flushed.
+/// The lifecycle state codes shared by the Windows single-file record and
+/// the Zig marker: `0` is unflushed, `1` stopped, `2` flushed. One
+/// bidirectional table: every marker-to-code-to-state conversion in this
+/// module derives from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[cfg(any(target_os = "windows", test))]
 enum WindowsMarkerState {
     Unflushed = 0,
     Stopped = 1,
     Flushed = 2,
 }
 
-#[cfg(any(target_os = "windows", test))]
 impl WindowsMarkerState {
+    /// The table's own code — the discriminant cast. The single-record
+    /// codec's surface (Windows record and host tests); the unix write
+    /// path hands tbio its own state codes.
+    #[cfg(any(target_os = "windows", test))]
     const fn code(self) -> u8 {
         self as u8
     }
+}
 
-    /// The Zig marker's on-disk code for this same lifecycle state.
-    #[cfg(not(target_os = "windows"))]
-    const fn zig_state(self) -> tbio::marker::MarkerState {
-        match self {
-            Self::Unflushed => tbio::marker::MarkerState::Unflushed,
-            Self::Stopped => tbio::marker::MarkerState::Stopped,
-            Self::Flushed => tbio::marker::MarkerState::Flushed,
-        }
-    }
-
-    const fn from_marker(marker: Marker) -> Self {
+/// The single-record code an engine marker writes: Restarting and Joining
+/// both write unflushed, Stopping writes stopped, Stopped writes flushed.
+impl From<Marker> for WindowsMarkerState {
+    fn from(marker: Marker) -> Self {
         match marker {
             Marker::Stopping => Self::Stopped,
             Marker::Stopped => Self::Flushed,
             Marker::Restarting | Marker::Joining => Self::Unflushed,
         }
     }
+}
 
-    /// The resolved engine state this code reads as.
-    const fn engine_marker(self) -> Marker {
-        match self {
-            Self::Unflushed => Marker::Joining,
-            Self::Stopped => Marker::Stopping,
-            Self::Flushed => Marker::Stopped,
+/// The resolved engine state a single-record code reads as: unflushed
+/// reads as Joining, stopped as Stopping, flushed as Stopped.
+impl From<WindowsMarkerState> for Marker {
+    fn from(state: WindowsMarkerState) -> Self {
+        match state {
+            WindowsMarkerState::Unflushed => Marker::Joining,
+            WindowsMarkerState::Stopped => Marker::Stopping,
+            WindowsMarkerState::Flushed => Marker::Stopped,
         }
     }
+}
 
-    /// The only codes the single record accepts. Restarting and Joining
-    /// both read as unflushed; Stopping reads as stopped, Stopped flushed.
-    fn from_code(code: u8) -> Option<Self> {
+/// The only codes the single record accepts; every other byte refuses.
+impl TryFrom<u8> for WindowsMarkerState {
+    type Error = u8;
+
+    fn try_from(code: u8) -> Result<Self, u8> {
         match code {
-            0 => Some(Self::Unflushed),
-            1 => Some(Self::Stopped),
-            2 => Some(Self::Flushed),
-            _ => None,
+            0 => Ok(Self::Unflushed),
+            1 => Ok(Self::Stopped),
+            2 => Ok(Self::Flushed),
+            unknown => Err(unknown),
         }
     }
 }
 
-/// The engine marker's on-disk Zig state.
+/// The Zig marker's on-disk state for the same lifecycle state — the two
+/// tables share their codes by construction.
 #[cfg(not(target_os = "windows"))]
-fn zig_state(marker: Marker) -> tbio::marker::MarkerState {
-    use tbio::marker::MarkerState;
-    match marker {
-        Marker::Stopping => MarkerState::Stopped,
-        Marker::Stopped => MarkerState::Flushed,
-        Marker::Restarting | Marker::Joining => MarkerState::Unflushed,
+impl From<WindowsMarkerState> for marker::MarkerState {
+    fn from(state: WindowsMarkerState) -> Self {
+        match state {
+            WindowsMarkerState::Unflushed => Self::Unflushed,
+            WindowsMarkerState::Stopped => Self::Stopped,
+            WindowsMarkerState::Flushed => Self::Flushed,
+        }
     }
 }
 
-/// The engine marker a resolved Zig state reads as.
+/// The lifecycle state a resolved Zig state names.
 #[cfg(not(target_os = "windows"))]
-fn engine_marker(state: tbio::marker::MarkerState) -> Marker {
-    use tbio::marker::MarkerState;
-    match state {
-        MarkerState::Unflushed => Marker::Joining,
-        MarkerState::Stopped => Marker::Stopping,
-        MarkerState::Flushed => Marker::Stopped,
+impl From<marker::MarkerState> for WindowsMarkerState {
+    fn from(state: marker::MarkerState) -> Self {
+        match state {
+            marker::MarkerState::Unflushed => Self::Unflushed,
+            marker::MarkerState::Stopped => Self::Stopped,
+            marker::MarkerState::Flushed => Self::Flushed,
+        }
     }
+}
+
+/// The engine marker's on-disk Zig state, through the shared table.
+#[cfg(not(target_os = "windows"))]
+fn zig_state(marker: Marker) -> marker::MarkerState {
+    WindowsMarkerState::from(marker).into()
+}
+
+/// The engine marker a resolved Zig state reads as, through the shared
+/// table.
+#[cfg(not(target_os = "windows"))]
+fn engine_marker(state: marker::MarkerState) -> Marker {
+    WindowsMarkerState::from(state).into()
 }
 
 /// Four uniform copies: the store's read resolved one verdict.
@@ -161,9 +181,10 @@ fn uniform(identity: NodeId, marker: Marker) -> SuperblockCopies {
     }
 }
 
-/// The superblock-copies file for a state path.
+/// The superblock-copies file for a state path — the reset tool's dump
+/// target and every boot's read, shared through the crate front door.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn superblock_path(state: &Path) -> PathBuf {
+pub fn superblock_path(state: &Path) -> PathBuf {
     let mut os = state.as_os_str().to_os_string();
     os.push(".superblock");
     PathBuf::from(os)
@@ -522,7 +543,7 @@ fn encode_windows_marker(config: MarkerConfig, identity: [u8; 16], marker: Marke
     bytes[4..20].copy_from_slice(&config.cluster_number().to_be_bytes());
     bytes[20..22].copy_from_slice(&config.system_identifier().to_be_bytes());
     bytes[22..38].copy_from_slice(&identity);
-    bytes[38] = WindowsMarkerState::from_marker(marker).code();
+    bytes[38] = WindowsMarkerState::from(marker).code();
     let checksum = crc32_ieee(&bytes[..39]);
     bytes[39..43].copy_from_slice(&checksum.to_be_bytes());
     bytes
@@ -557,10 +578,10 @@ fn decode_windows_marker(bytes: &[u8], config: MarkerConfig) -> io::Result<(Node
     }
     let mut identity = [0u8; 16];
     identity.copy_from_slice(&bytes[22..38]);
-    let state = WindowsMarkerState::from_code(bytes[38]).ok_or_else(invalid)?;
+    let state = WindowsMarkerState::try_from(bytes[38]).map_err(|_| invalid())?;
     Ok((
         NodeId::new(u128::from_le_bytes(identity)),
-        state.engine_marker(),
+        Marker::from(state),
     ))
 }
 
@@ -685,10 +706,13 @@ mod codec_tests {
             (Marker::Restarting, tbio::marker::MarkerState::Unflushed),
             (Marker::Joining, tbio::marker::MarkerState::Unflushed),
         ] {
-            assert_eq!(WindowsMarkerState::from_marker(marker).zig_state(), zig);
+            assert_eq!(
+                marker::MarkerState::from(WindowsMarkerState::from(marker)),
+                zig
+            );
             assert_eq!(
                 engine_marker(zig),
-                WindowsMarkerState::from_marker(marker).engine_marker()
+                Marker::from(WindowsMarkerState::from(marker))
             );
         }
     }
@@ -712,7 +736,7 @@ mod codec_tests {
             assert_eq!(&encoded[22..38], &identity);
             let decoded = decode_windows_marker(&encoded, config).unwrap();
             assert_eq!(decoded.0.0.to_le_bytes(), identity);
-            assert_eq!(decoded.1, state.engine_marker());
+            assert_eq!(decoded.1, Marker::from(state));
         }
     }
 
@@ -735,6 +759,52 @@ mod codec_tests {
         ] {
             assert!(decode_windows_marker(&bytes, config).is_err());
         }
+    }
+
+    // The store's own superblock path derivation, pinned to the suffix
+    // append every boot read and every clean-stop write depends on. The
+    // reset tool's copy is pinned on its own side; the two must agree.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_store_superblock_path_appends_the_suffix_verbatim() {
+        assert_eq!(
+            superblock_path(Path::new("node.nonce")),
+            PathBuf::from("node.nonce.superblock")
+        );
+    }
+
+    // The state table's own refusal arm: an unknown state byte is refused
+    // even when the checksum is recomputed to vouch for it. (The checksum
+    // gate alone never reaches this arm — only a checksum-consistent
+    // mangled state does.)
+    #[test]
+    fn an_unknown_state_byte_refuses_even_behind_a_valid_checksum() {
+        let config = MarkerConfig::new(7, 42);
+        let mut bytes = encode_windows_marker(config, [0x5a; 16], Marker::Stopped);
+        bytes[38] = 0xff;
+        let checksum = crate::journal::crc32_ieee(&bytes[..39]);
+        bytes[39..43].copy_from_slice(&checksum.to_be_bytes());
+        assert_eq!(
+            WindowsMarkerState::try_from(0),
+            Ok(WindowsMarkerState::Unflushed)
+        );
+        assert_eq!(
+            WindowsMarkerState::try_from(1),
+            Ok(WindowsMarkerState::Stopped)
+        );
+        assert_eq!(
+            WindowsMarkerState::try_from(2),
+            Ok(WindowsMarkerState::Flushed)
+        );
+        assert_eq!(
+            WindowsMarkerState::try_from(255),
+            Err(255),
+            "the unknown state byte refuses the table"
+        );
+        assert!(
+            decode_windows_marker(&bytes, config).is_err(),
+            "the unknown state byte refuses the whole record"
+        );
     }
 
     #[test]
@@ -789,7 +859,7 @@ mod windows_tests {
             LifecycleStore::commit(&mut store, &uniform(identity, marker)).unwrap();
             let copies = LifecycleStore::read_copies(&mut store).unwrap().unwrap();
             assert!(copies.copies.iter().all(|copy| copy.identity == identity
-                && copy.marker == WindowsMarkerState::from_marker(marker).engine_marker()));
+                && copy.marker == Marker::from(WindowsMarkerState::from(marker))));
         }
     }
 
