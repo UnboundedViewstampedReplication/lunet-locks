@@ -119,11 +119,19 @@ jobs:
       - name: Install project Lua tools
         shell: bash
         run: |
+          # luarocks.org intermittently answers 500 to a rock fetch and
+          # aborts the install mid-run; a spaced retry clears it. make deps
+          # is idempotent, so a partially-installed attempt is safe to redo.
+          deps_args=()
           if [ "${{ runner.os }}" = "Linux" ]; then
-            make deps LUAJIT_DIR=/opt/luajit-shim
-          else
-            make deps
+            deps_args+=(LUAJIT_DIR=/opt/luajit-shim)
           fi
+          for attempt in 1 2 3; do
+            if make deps "${deps_args[@]}"; then exit 0; fi
+            echo "make deps failed (attempt ${attempt} of 3)" >&2
+            sleep 20
+          done
+          exit 1
       - name: Format and lint
         run: make fmt && git diff --exit-code && make lint
       - name: Rust, Cyan, and advisory tests
@@ -195,10 +203,38 @@ jobs:
       - uses: leafo/gh-actions-lua@v13
         with:
           luaVersion: "luajit-2.1"
-      - uses: leafo/gh-actions-luarocks@v6
-      - name: Install Teal for Windows tooling checks
+      # LuaRocks on this lane is pure-Lua only. The dangling-process
+      # regression drives tools/dangling.lua, whose bootstrap hard-exits
+      # without the tl rock in the project tree - so "no rock is consumed
+      # on Windows" was wrong; the consumer sat behind the Start-Process
+      # failure that hid it. The leafo luarocks action cannot install on
+      # Windows at all (its extension-less configure script is refused by
+      # the actions exec layer), and the prebuilt luarocks.exe below
+      # cannot build C rocks against this LuaJIT tree (its lib/ carries
+      # lua51.dll but no import library to link). tl is therefore
+      # installed with --deps-mode=none: compat53, its one C-shaped
+      # dependency, is a runtime enhancement tl loads through a pcall
+      # with a native fallback, and the pure-Lua argparse is installed
+      # alongside. Nothing on this lane ever builds C.
+      - uses: luarocks/gh-actions-luarocks@v7
+        with:
+          luaRocksVersion: "3.13.0"
+      - name: Install the Teal tooling rocks (pure Lua only)
         shell: pwsh
-        run: luarocks install tl --tree=.rocks
+        # luarocks.org intermittently answers 500 to a rock fetch; a
+        # spaced retry clears it (see the test job's deps step).
+        run: |
+          foreach ($rock in @('tl', 'argparse')) {
+            $attempt = 0
+            while ($true) {
+              $attempt++
+              luarocks --lua-version=5.1 --tree=.rocks install $rock --deps-mode=none
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -ge 3) { throw "luarocks install $rock failed after $attempt attempts" }
+              Write-Host "luarocks install $rock failed (attempt $attempt of 3); retrying"
+              Start-Sleep -Seconds 20
+            }
+          }
       - uses: dtolnay/rust-toolchain@1.96
       - name: Download generated service tree
         uses: actions/download-artifact@v4
@@ -261,7 +297,14 @@ jobs:
       - name: Install TypeScript (pinned for the SPA's .mjs type gate)
         run: npm install --global typescript@6.0.3
       - name: Install project Lua tools
-        run: make deps LUAJIT_DIR=/opt/luajit-shim
+        # See the test job for why this retries.
+        run: |
+          for attempt in 1 2 3; do
+            if make deps LUAJIT_DIR=/opt/luajit-shim; then exit 0; fi
+            echo "make deps failed (attempt ${attempt} of 3)" >&2
+            sleep 20
+          done
+          exit 1
       - name: Console static gate
         run: make -C console check LUAJIT_DIR=/opt/luajit-shim
   # Tagged builds only: the docker/* simulation against a release build of
@@ -306,7 +349,14 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Install project Lua tools
-        run: make deps LUAJIT_DIR=/opt/luajit-shim
+        # See the test job for why this retries.
+        run: |
+          for attempt in 1 2 3; do
+            if make deps LUAJIT_DIR=/opt/luajit-shim; then exit 0; fi
+            echo "make deps failed (attempt ${attempt} of 3)" >&2
+            sleep 20
+          done
+          exit 1
       - name: Docker build and three-container simulation
         # The image compiles everything per runner architecture (the aof
         # stage maps the build arch to its zig triple), so each matrix leg
