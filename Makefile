@@ -40,7 +40,7 @@ SIGNAL_BIN := examples/lease-sequencer/bin
 # lane). The lint gate runs the example crate in BOTH shapes.
 BENCH_DIR := examples/lease-sequencer
 BENCH_FEATURES := flight-recorder
-.PHONY: init deps build uvr-capi check test teal-suite smoke simulation simulation-test lunet-runtime docs clean ext ext-check ext-test example-check fmt lint hooks sh-check sh-smoke docker-build docker-simulation sanity release-images build-proof package package-verify bench
+.PHONY: init deps build uvr-capi uvr-roundtrip check test teal-suite smoke simulation simulation-test lunet-runtime docs clean ext ext-check ext-test example-check fmt lint hooks sh-check sh-smoke docker-build docker-simulation sanity release-images build-proof package package-verify bench
 
 init:
 	@command -v mise >/dev/null 2>&1 || { echo "ERROR: mise is not on PATH. Install it from https://mise.jdx.dev and try again."; exit 1; }
@@ -79,7 +79,7 @@ build: ext
 	# the static lib is already built).
 	$(MAKE) uvr-capi
 
-# The uvr C ABI cdylib for tests/integration/test_superblock_roundtrip.tl.
+# The uvr C ABI cdylib for tests/integration/superblock_roundtrip_test.tl.
 # The test resolves, in order: $UVR_LIB, build/libuvr.dylib, then the cargo
 # target layouts under ext/. This target produces build/libuvr.dylib by
 # linking the static libuvr_sb.a that the vendored Zig store in the sibling
@@ -94,8 +94,10 @@ UVR_SB_LIB := $(UVR_ROOT)/.tmp/uvr-reincarnation-build/libuvr_sb.a
 .PHONY: uvr-capi
 # The capi dylib is an integration-test convenience: it needs the sibling
 # uvr-core checkout, which CI does not have, so a tree without it skips
-# the link instead of failing the build (the round-trip test resolves its
-# own artifact and is not part of the default suite walk).
+# the link instead of failing the build. The round-trip test resolves its
+# own artifact and is picked up by the default suite walk (the file name
+# matches tested's *_test.tl pattern), where it skips cleanly when no
+# artifact loads.
 uvr-capi:
 	@if [ ! -x "$(UVR_ROOT)/zig/build.sh" ]; then \
 		echo "uvr-capi: no uvr-core checkout at $(UVR_ROOT), skipping"; \
@@ -106,6 +108,15 @@ uvr-capi:
 
 $(UVR_SB_LIB):
 	bash $(UVR_ROOT)/zig/build.sh
+
+# The named lane for the superblock round-trip integration test: build the
+# uvr C ABI dylib first (skipping cleanly without the sibling uvr-core
+# checkout), then run the test file explicitly. Belt and braces beside the
+# default suite walk, which also picks the file up — the walk covers every
+# tree, this lane names the artifact dependency and runs the phases for
+# real wherever the sibling checkout exists.
+uvr-roundtrip: uvr-capi
+	$(TESTED) tests/integration/superblock_roundtrip_test.tl
 
 sh-check:
 	shellcheck $(SIGNAL_BIN)/*.sh
