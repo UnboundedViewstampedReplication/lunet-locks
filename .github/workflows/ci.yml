@@ -238,7 +238,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        submodules: recursive
+        with:
+          submodules: recursive
       - name: Install system dependencies (Linux)
         run: |
           sudo apt-get update
