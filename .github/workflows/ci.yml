@@ -43,13 +43,18 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       code: ${{ steps.changes.outputs.code }}
     steps:
+      # Checkout with full history: on push events paths-filter shells out to
+      # git (git rev-parse --abbrev-ref HEAD) to resolve the base..head diff,
+      # and without a checkout that dies in seconds, leaving the matrix
+      # output empty. fetch-depth: 0 gives it the history to diff against.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # Docs-only detection: 'code' is true when at least one changed file is
       # neither markdown nor under docs/. Any code, build-script, workflow, or
       # test file change therefore forces the full lanes. Runs only for branch
-      # events; the repository is deliberately not checked out here (the
-      # action lists changed files through the GitHub API). The quantifier
-      # matters: with the default 'some' the negated patterns are ignored and
-      # every file would match.
+      # events. The quantifier matters: with the default 'some' the negated
+      # patterns are ignored and every file would match.
       - id: changes
         if: github.ref_type == 'branch'
         uses: dorny/paths-filter@v4
