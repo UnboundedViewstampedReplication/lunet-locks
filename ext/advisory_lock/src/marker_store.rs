@@ -1,4 +1,4 @@
-//! The lifecycle store over the v2 marker record: four tear-proof copies
+//! The lifecycle store over the marker record: four tear-proof copies
 //! carrying the host's cluster number, system identifier and opaque
 //! 128-bit identity. Boot only reads. The clean-stop path alone commits
 //! the stopping and flushed rounds, with the sink drain between them.
@@ -388,7 +388,7 @@ impl GateStore {
     }
 }
 
-/// The durable read: absent is the first life; otherwise the v2 record's
+/// The durable read: absent is the first life; otherwise the record's
 /// working quorum decides clean against dirty and supplies the identity.
 /// The recency law rides the read — a flushed verdict whose state
 /// artefact post-dates the record is demoted to the crashed verdict —
@@ -457,7 +457,7 @@ fn read_copies_disk_zig(
         if code == marker::INCOMPATIBLE {
             crate::trace_line!("marker.read.incompatible");
             return io::Error::other(format!(
-                "the marker is an old-format file (FFI code {code}): invalid, never converted"
+                "the marker's format is not recognised (FFI code {code}): invalid, never converted"
             ));
         }
         crate::trace_line!("marker.read.failed");
@@ -502,7 +502,7 @@ fn commit_disk_zig(state: &Path, config: marker::MarkerConfig, copy: CopyState) 
     })
 }
 
-/// The durable read: the Windows v2 single-file record. The repo's
+/// The durable read: the Windows single-file record. The repo's
 /// documented Windows exception uses this one durable file instead of
 /// the Zig four-copy store; it is never a projection or a fallback.
 #[cfg(target_os = "windows")]
@@ -569,11 +569,11 @@ fn write_windows_marker_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// The Windows v2 single-file record layout (43 bytes, big-endian):
-/// magic/version `"LWM2"` (0..4), cluster u128 (4..20), system u16
+/// The Windows single-file record layout (43 bytes, big-endian):
+/// magic `"LWM2"` (0..4), cluster u128 (4..20), system u16
 /// (20..22), opaque identity [u8; 16] (22..38), state u8 (38), CRC-32
 /// IEEE u32 (39..43) over bytes 0..39. The identity is copied verbatim;
-/// no system/crash interpretation or legacy conversion is involved.
+/// no system/crash interpretation or format conversion is involved.
 ///
 /// This codec is cfg-independent so its state-table discipline can be
 /// tested on the host; only the Windows disk backend calls it.
@@ -603,7 +603,7 @@ fn decode_windows_marker(bytes: &[u8], config: MarkerConfig) -> io::Result<(Node
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid Windows v2 marker: checksum, layout, state, cluster or system mismatch; \
+            "invalid Windows marker: checksum, layout, state, cluster or system mismatch; \
              the marker is never repaired or converted",
         )
     };

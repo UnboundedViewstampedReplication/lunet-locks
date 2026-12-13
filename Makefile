@@ -172,7 +172,7 @@ docker-build: build lunet-runtime
 	}
 
 # The three-container lane: builds the image, boots the genesis trio with the
-# v2 server CLI (numeric --cluster 0 + --descriptor /app/docker/cluster.jsonl,
+# server CLI (numeric --cluster 0 + --descriptor /app/docker/cluster.jsonl,
 # the shape tools/lib/smoke.tl's start() and tools/lease_failover_sim.rs boot),
 # then drives the external-stable clients through the published ports.
 # CI STATUS, recorded honestly: ci.yml's docker-simulation job is gated on
@@ -181,7 +181,7 @@ docker-build: build lunet-runtime
 # this lane. Until a tag build exercises it, the lane's proof is static:
 # shellcheck on tests/docker_simulation.sh (NOTE: `make sh-check` covers only
 # examples/lease-sequencer/bin/*.sh, NOT tests/), docker/cluster.jsonl parsed
-# by the real cluster_config v2 grammar, and the v2 flags accepted by
+# by the real cluster_config grammar, and the flags accepted by
 # build/server.lua (verified locally up to the peer bind, which only exists
 # inside the docker network).
 docker-simulation: docker-build $(SIM_BIN)

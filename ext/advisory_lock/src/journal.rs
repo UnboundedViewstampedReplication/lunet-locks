@@ -6,7 +6,7 @@
 //! replication path. A journal error logs to stderr and disables journaling
 //! for the process; the node keeps serving.
 //!
-//! # Event record format (v1, big-endian, fixed 61 bytes)
+//! # Event record format (big-endian, fixed 61 bytes)
 //!
 //! ```text
 //! magic "LKE1" (4B) | len u32 (= 53) | kind u8 | ts u64 | lock_id u64 |
@@ -17,8 +17,7 @@
 //! - `ts`: unix ms at apply.
 //! - Release and break records carry the removed lease's holder/lease_id/expiry.
 //! - `crc32` (IEEE, over bytes from `kind` through `expiry` inclusive).
-//! - All records are fixed-length; the `len` field is kept for forward
-//!   compatibility.
+//! - All records are fixed-length; the `len` field is retained.
 //!
 //! # Metafile format (fixed 40 bytes)
 //!

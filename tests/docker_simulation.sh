@@ -62,10 +62,10 @@ test "$image_platform" = "$platform" || {
 }
 run_docker network create --subnet 172.30.77.0/24 "$network" >/dev/null
 
-# The v2 server CLI shape, as tools/lib/smoke.tl's start() and
+# The server CLI shape, as tools/lib/smoke.tl's start() and
 # tools/lease_failover_sim.rs boot it: a numeric --cluster (0 selects this
 # deployment's environment; it is written to the marker file and checked on
-# every boot) and a --descriptor carrying the v2 row grammar — one JSONL row
+# every boot) and a --descriptor carrying the row grammar — one JSONL row
 # per member with id/system/identity/name/host/port/genesis. The rows baked
 # into the image at /app/docker/cluster.jsonl name this script's peer mesh
 # (the --ip addresses below, peer ports 29111-29113); the client listener

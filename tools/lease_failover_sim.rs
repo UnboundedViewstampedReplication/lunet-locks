@@ -343,7 +343,7 @@ fn holder_in(reply: &str, known_holders: &[String]) -> Option<usize> {
     found
 }
 
-/// The three-row deployment descriptor the sim boots, in the v2 row
+/// The three-row deployment descriptor the sim boots, in the row
 /// grammar: one sparse, admin-assigned, never-recycled transport id per
 /// node, plus the per-node `system` (the sysadmin-assigned system
 /// identifier) and `identity` (an opaque non-zero u128 decimal string).
@@ -687,7 +687,7 @@ mod tests {
         );
     }
 
-    /// The v2 row grammar: every descriptor row carries the admin-assigned
+    /// The row grammar: every descriptor row carries the admin-assigned
     /// `system` and the opaque `identity` (a non-zero u128 decimal string),
     /// or the server refuses the whole descriptor at boot.
     #[test]

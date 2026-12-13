@@ -6,17 +6,16 @@
 /** @typedef {import("./types.mjs").JournalEvent} JournalEvent */
 
 const DB_NAME = "lock-admin";
-const DB_VERSION = 2;
 
 /** @returns {Promise<IDBDatabase>} */
 function open() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(DB_NAME);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains("events")) db.createObjectStore("events", { keyPath: "seq" });
       if (!db.objectStoreNames.contains("buckets")) db.createObjectStore("buckets", { keyPath: "tsMs" });
-      // Journal stores (v2).
+      // Journal stores.
       if (!db.objectStoreNames.contains("journalEvents")) {
         db.createObjectStore("journalEvents", { keyPath: ["ts", "lockId", "leaseId"] });
       }
@@ -104,7 +103,7 @@ export const db = {
     d.close();
   },
 
-  // ---- Journal stores (v2) ----
+  // ---- Journal stores ----
 
   /**
    * Upsert journal events (idempotent by [ts, lockId, leaseId] key).

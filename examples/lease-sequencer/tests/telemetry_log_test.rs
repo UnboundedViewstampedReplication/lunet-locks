@@ -82,7 +82,7 @@ fn write_fixture(aof_dir: &Path, log_dir: &Path) {
             r#"{"ts":1789725518123,"level":"INFO","event":"lease-grant","node":101,"era":4,"view":41,"leader":102,"state":"Normal","op":"renew","expiry":1789725518623,"message":"lease-grant"}"#, "\n",
             r#"{"ts":1789725518200,"level":"INFO","event":"leader-timeout-detect","node":101,"era":4,"view":41,"config_era":4,"leader":102,"state":"Normal","silence_ms":720,"deadline_ms":1789725518150,"addr":"127.0.0.1:7002","message":"leader-timeout-detect"}"#, "\n",
             r#"{"ts":1789725518400,"level":"INFO","event":"commit-in","node":101,"from":103,"era":5,"view":42,"slot":5301,"leader":103,"state":"Normal","message":"commit-in"}"#, "\n",
-            "advisory-lock membership fingerprint=84f2957f69449a2b encoding=lunet-advisory-lock/membership/v1\n",
+            "advisory-lock membership fingerprint=84f2957f69449a2b encoding=lunet-advisory-lock/membership\n",
         ),
     )
     .expect("n1's log writes");

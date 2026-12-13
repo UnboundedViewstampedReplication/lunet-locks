@@ -843,11 +843,11 @@ function M.main(root: string, _argv: {string}): integer
                 fail(name .. " did not record the completed node stop")
             end
             -- The flushed verdict is the marker RECORD's, read from the
-            -- durable superblock itself: the v2 record's four copies
+            -- durable superblock itself: the record's four copies
             -- each carry the state's own word, and the clean stop's
-            -- flushed round leaves every copy saying so. The pre-v2
-            -- single-file projection at the state path is gone by design
-            -- — the v2 record is never a projection or a fallback — so
+            -- flushed round leaves every copy saying so. The single-file
+            -- projection at the state path is gone by design
+            -- — the record is never a projection or a fallback — so
             -- the record is what the contract reads.
             local record, record_err = fs.read_all(
                 fs.join(work, name .. ".nonce.superblock")

@@ -352,13 +352,13 @@ local function main(options: Options)
     local client_host, client_port = split_endpoint(options.client)
     local members = config.members(options.node, options.nodes)
     -- The deployment fingerprint is over the GENESIS membership in
-    -- descriptor line order (membership/v4): stable across live superset
+    -- descriptor line order (membership): stable across live superset
     -- growth, so a joining replica's descriptor never quarantines the
     -- peers it joins; a differently-founded deployment still does.
     local fingerprint = config.genesis_fingerprint(options.nodes)
     local membership_log = "advisory-lock membership fingerprint="
         .. fingerprint
-        .. " encoding=lunet-advisory-lock/membership/v4 scope=genesis"
+        .. " encoding=lunet-advisory-lock/membership scope=genesis"
     -- Live addressing is the descriptor's admin-assigned transport ids:
     -- the native adapter maps each stable row to its current opaque
     -- identity on receive, send and status. The descriptor and admin JOIN

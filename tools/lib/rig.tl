@@ -1182,7 +1182,7 @@ function M.acceptance(root: string): integer
             end
             local header = sidecar[1] or ""
             if not header:match(
-                '^{"format":"membership%-sidecar/v1","era":8,"slot":%d+}'
+                '^{"format":"membership%-sidecar","era":8,"slot":%d+}'
             ) then
                 gate.fail(
                     "the sidecar header does not name the era-8 generation: " .. header

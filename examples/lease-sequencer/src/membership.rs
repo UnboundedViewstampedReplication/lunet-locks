@@ -244,7 +244,7 @@ pub fn sidecar_path(state: &str) -> PathBuf {
 
 pub fn encode_sidecar(snapshot: &Snapshot) -> String {
     let mut text = format!(
-        "{{\"format\":\"membership-sidecar/v1\",\"era\":{},\"slot\":{}}}\n",
+        "{{\"format\":\"membership-sidecar\",\"era\":{},\"slot\":{}}}\n",
         snapshot.era, snapshot.slot
     );
     for member in &snapshot.members {
@@ -259,7 +259,7 @@ pub fn encode_sidecar(snapshot: &Snapshot) -> String {
 pub fn decode_sidecar(text: &str) -> Option<Snapshot> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let header = lines.next()?;
-    if !header.contains("\"format\":\"membership-sidecar/v1\"") {
+    if !header.contains("\"format\":\"membership-sidecar\"") {
         return None;
     }
     let era: u32 = header

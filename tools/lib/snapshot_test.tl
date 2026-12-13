@@ -10,7 +10,7 @@
 -- through the lunet_locks_nuke tool's fresh-format reset, at the
 -- example cluster's coordinates (cluster 0, system 1) and a fixed
 -- nonzero 128-bit identity, so the check's classification path runs
--- against production bytes. Marker v2 carries an opaque 128-bit
+-- against production bytes. The marker carries an opaque 128-bit
 -- identity and the cluster/system coordinates; there is no packed
 -- system/crash pair to project, so nothing here reads or writes a
 -- single-file marker.
