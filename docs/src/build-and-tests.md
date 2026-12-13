@@ -121,6 +121,7 @@ make lint            # reject unformatted Teal
 make build           # Rust checks/tests/release cdylib, then Cyan output
 make check           # build, all Teal type checks, and the Teal suite
 make test            # the same gate under its validation name
+make uvr-roundtrip   # the superblock round-trip lane (builds the uvr C ABI dylib first)
 make lunet-runtime   # fetch and verify Lunet v0.21.6 locally
 make smoke           # build and run the three-process service smoke test
 make simulation      # 30s TCP-NDJSON three-datacenter lease failover demo
