@@ -1,5 +1,5 @@
 //! The LAL Peer Protocol framing (`src/transport.tl`, mirrored byte for
-//! byte) plus the membership/v3 genesis fingerprint (`src/config.tl`,
+//! byte) plus the membership genesis fingerprint (`src/config.tl`,
 //! mirrored byte for byte). The envelope is
 //! `\0LUNET_ADVISORY_LOCK_PEER\0 | kind | fingerprint(16 hex) | payload`.
 
@@ -15,7 +15,7 @@ pub const FORWARD_RESPONSE: u8 = 2;
 pub const FORWARD_NOT_LEADER: u8 = 3;
 pub const PEER_HEADER_BYTES: usize = PEER_MAGIC.len() + 1 + 16;
 
-const MEMBERSHIP_DOMAIN: &[u8] = b"lunet-advisory-lock/membership/v3\x00";
+const MEMBERSHIP_DOMAIN: &[u8] = b"lunet-advisory-lock/membership\x00";
 
 /// Upstream `src/wire.rs` Tag::Reincarnation; the wire body is the
 /// restarted replica's addressing notice.
@@ -136,7 +136,7 @@ pub struct GenesisMember<'a> {
     pub port: u16,
 }
 
-/// The membership/v3 fingerprint: SHA-256 over the domain-separated,
+/// The membership fingerprint: SHA-256 over the domain-separated,
 /// length-delimited genesis membership in descriptor line order, first 16
 /// lowercase hex chars (`config.tl`'s `genesis_fingerprint`).
 pub fn genesis_fingerprint(genesis: &[GenesisMember<'_>]) -> String {

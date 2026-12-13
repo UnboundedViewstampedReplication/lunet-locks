@@ -32,7 +32,7 @@ Field semantics:
 
 - **magic**: the ASCII bytes `LKE1`.
 - **len**: payload length in bytes after the magic and length fields, before
-  the CRC. Fixed at 53 for v1; retained for forward compatibility.
+  the CRC. Fixed at 53; retained.
 - **kind**: `1` = hold, `2` = renew, `3` = release, `4` = break.
 - **ts**: milliseconds since the Unix epoch at the moment the applying
   replica executed the transition.

@@ -448,7 +448,7 @@ local function apply_change(
 end
 
 -- The membership sidecar next to the incarnation marker: line 1 is the
--- header `{"format":"membership-sidecar/v2","era":N,"slot":N}`, then one
+-- header `{"format":"membership-sidecar","era":N,"slot":N}`, then one
 -- line per member `{"id":N,"system":N,"identity":"N","weight":N,"endpoint":"host:port"}`
 -- in canonical ascending-transport order. Written atomically (temporary
 -- file, rename); read back strictly at boot, and a sidecar that does not
@@ -462,7 +462,7 @@ local function encode_sidecar(snap: Snapshot): string
     assert(canonical(snap.members), "snapshot: members must ascend by id")
     local lines: {string} = {
         string.format(
-            '{"format":"membership-sidecar/v2","era":%d,"slot":%d}', snap.era, snap.slot
+            '{"format":"membership-sidecar","era":%d,"slot":%d}', snap.era, snap.slot
         ),
     }
     for _, member in ipairs(snap.members) do
@@ -528,7 +528,7 @@ local function decode_sidecar(text: string): (boolean, Snapshot)
     local format = lines[1]:match('"format"%s*:%s*"([^"]*)"')
     local era_text = lines[1]:match('"era"%s*:%s*(%d+)')
     local slot_text = lines[1]:match('"slot"%s*:%s*(%d+)')
-    if format ~= "membership-sidecar/v2" or era_text == nil or slot_text == nil then
+    if format ~= "membership-sidecar" or era_text == nil or slot_text == nil then
         return false, nothing
     end
     local era = tonumber(era_text) as integer

@@ -614,7 +614,7 @@ class LogIntegrityKind(unittest.TestCase):
                 '"leader":102,"state":"Normal","slot":5204}' % (b + 400),
             "non-json-neighbour":
                 'advisory-lock membership fingerprint=84f2957f69449a2b '
-                'encoding=lunet-advisory-lock/membership/v1',
+                'encoding=lunet-advisory-lock/membership',
         }
 
     def test_generated_corpus_every_real_shape_is_integrity_green(self):

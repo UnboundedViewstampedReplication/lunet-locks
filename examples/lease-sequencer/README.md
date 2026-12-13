@@ -4,7 +4,7 @@ The Corfu-style downstream design draft: six storage nodes, two per three
 datacenters, each process embedding `lunet_advisory_lock::Node` (the same
 adapter the LuaJIT host drives through the C ABI) and binding a UDP peer
 port plus a TCP client NDJSON port with the same wire protocol as
-`src/server.tl` (the LAL peer envelope, the membership/v3 genesis
+`src/server.tl` (the LAL peer envelope, the membership genesis
 fingerprint, NDJSON framing, the forward/redirect application channel).
 The advisory lock holds the lease to be the SEQUENCER.
 
@@ -304,7 +304,7 @@ as this repo does:
   NDJSON server, and the lease driver. `--aof-dir` switches the node to the
   standby telemetry mode: the committed-transition hook feeds the async AOF
   writer instead of the blocking journal and the lease driver stays idle.
-- `src/transport.rs` — the peer envelope, the membership/v3 genesis
+- `src/transport.rs` — the peer envelope, the membership genesis
   fingerprint, the `Reincarnation(old, new)` addressing notice, and the
   forward/redirect application channel.
 - `src/bin/lease-client.rs` — the control client the orchestrator drives

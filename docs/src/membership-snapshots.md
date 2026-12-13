@@ -132,7 +132,7 @@ never on the message hot path. The sidecar sits next to the identity
 marker at `<state-file>.membership`, one flattened JSON object per line:
 
 ```text
-{"format":"membership-sidecar/v1","era":N,"slot":N}
+{"format":"membership-sidecar","era":N,"slot":N}
 {"id":N,"weight":N,"endpoint":"host:port"}
 ```
 

@@ -231,7 +231,7 @@ live superset growth — a joining member's descriptor never quarantines the
 peers it joins — and across reincarnations. The value is logged at startup as:
 
 ```text
-advisory-lock membership fingerprint=<fingerprint> encoding=lunet-advisory-lock/membership/v4 scope=genesis
+advisory-lock membership fingerprint=<fingerprint> encoding=lunet-advisory-lock/membership scope=genesis
 ```
 
 The service wraps *every* native outbound VRR datagram and every application

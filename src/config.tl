@@ -18,7 +18,7 @@ end
 -- identity is its founding membership, and a live transition must never
 -- quarantine the peers it reconfigures (the guard's dirty-quarantine rule
 -- still catches a differently-founded deployment byte for byte).
-local MEMBERSHIP_DOMAIN = "lunet-advisory-lock/membership/v4\0"
+local MEMBERSHIP_DOMAIN = "lunet-advisory-lock/membership\0"
 local FINGERPRINT_HEX_BYTES = 16
 
 local cluster_config = require("cluster_config")

@@ -1007,7 +1007,7 @@ local function real_shape_lines(): {string: string}
             .. ',"event":"slot-frontier","era":4,"view":41,'
             .. '"leader":102,"state":"Normal","slot":5204}',
         ["non-json-neighbour"] = "advisory-lock membership fingerprint=84f2957f69449a2b "
-            .. "encoding=lunet-advisory-lock/membership/v1",
+            .. "encoding=lunet-advisory-lock/membership",
     }
 end
 
