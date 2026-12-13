@@ -91,7 +91,7 @@ build: ext
 # elsewhere on disk. If the default Command Line Tools SDK is unusable (a
 # malformed libSystem.tbd), export SDKROOT pointing at a working macOS SDK.
 UVR_ROOT ?= ../uvr-core
-UVR_ZIG := $(UVR_ROOT)/.tmp/tb-0.17.9/zig/zig/zig
+UVR_ZIG := $(UVR_ROOT)/zig/toolchain/zig/zig
 .PHONY: uvr-capi
 # The capi shared library needs the sibling uvr-core checkout (CI clones
 # one at the pinned rev into the default UVR_ROOT, with the TB toolchain
@@ -115,15 +115,13 @@ uvr-capi:
 			-femit-bin="$(CURDIR)/build/$${UVR_OUT#build/}"); \
 	fi
 
-# The vendored TB toolchain tree zig/build.sh builds against (TigerBeetle
-# 0.17.9, source only; the same clone the upstream demo build.sh makes).
+# The pinned Zig 0.14.1 toolchain, installed by the download script vendored
+# (and tracked) in the sibling uvr-core checkout at zig/toolchain/. Nothing
+# else is needed: the dynamic emit compiles uvr-core's own vendored zig/
+# strip, and the zig store test suite is NOT run here — its tests do
+# O_DIRECT file IO that docker-overlay CI runners refuse.
 $(UVR_ZIG):
-	@if [ ! -d "$(UVR_ROOT)/.tmp/tb-0.17.9/src" ]; then \
-		git clone --depth 1 --branch 0.17.9 --filter=blob:none \
-			https://github.com/tigerbeetle/tigerbeetle.git \
-			"$(UVR_ROOT)/.tmp/tb-0.17.9"; \
-	fi
-	bash $(UVR_ROOT)/zig/build.sh
+	(cd "$(UVR_ROOT)/zig/toolchain" && bash download.sh)
 
 # The named lane for the superblock round-trip integration test: build the
 # uvr C ABI dylib first (skipping cleanly without the sibling uvr-core
