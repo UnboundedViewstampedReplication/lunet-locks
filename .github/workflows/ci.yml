@@ -16,9 +16,12 @@ on:
     branches: [main]
     tags:
       - 'v*'
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+    # Branch pushes are deliberately NOT path-filtered here: a workflow-level
+    # filter would also drop the console static gate on documentation-only
+    # pushes. The change filter in setup-matrix decides per job instead: the
+    # code lanes (test, windows, docker-simulation) run only when at least
+    # one changed file is not documentation. Path filters are not evaluated
+    # for tag pushes, so the v* release lane is unaffected.
 
 permissions:
   contents: write # publish-release creates GitHub releases on v* tags
@@ -31,12 +34,32 @@ concurrency:
 
 jobs:
   setup-matrix:
-    timeout-minutes: 10
+    # Observed 2-5s on the fast lane; 5 is a round bound far above the
+    # empirical success time.
+    timeout-minutes: 5
     name: Setup build matrix
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      code: ${{ steps.changes.outputs.code }}
     steps:
+      # Docs-only detection: 'code' is true when at least one changed file is
+      # neither markdown nor under docs/. Any code, build-script, workflow, or
+      # test file change therefore forces the full lanes. Runs only for branch
+      # events; the repository is deliberately not checked out here (the
+      # action lists changed files through the GitHub API). The quantifier
+      # matters: with the default 'some' the negated patterns are ignored and
+      # every file would match.
+      - id: changes
+        if: github.ref_type == 'branch'
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            code:
+              - '**/*'
+              - '!**/*.md'
+              - '!docs/**'
       - id: set-matrix
         run: |
           # Regular lane: Linux amd64 + arm64 only (the fast stuff).
@@ -53,7 +76,12 @@ jobs:
           fi
 
   test:
-    timeout-minutes: 30
+    # Skipped on docs-only pushes to main (see the change filter in
+    # setup-matrix); the v* tag lane always runs.
+    if: github.ref_type == 'tag' || needs.setup-matrix.outputs.code == 'true'
+    # Slowest observed green leg is linux-amd64 at ~10.7 min on the fast
+    # lane; 15 is the round bound ~20% above that.
+    timeout-minutes: 15
     name: ${{ matrix.target_key }}
     needs: setup-matrix
     runs-on: ${{ matrix.os }}
@@ -194,7 +222,9 @@ jobs:
     name: windows
     needs: test
     runs-on: windows-latest
-    timeout-minutes: 25
+    # Observed green runs: ~2 min with the warm cargo cache; 10 is a round
+    # bound that also absorbs a cache-cold rebuild of the ext crates.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -275,7 +305,9 @@ jobs:
   # (lock_feed included) ride the `test` job's `make test` via the Makefile's
   # ext/ext-check/ext-test targets — no separate job for them.
   console-check:
-    timeout-minutes: 15
+    # Observed green runs: 27-59s; 5 is the round bound above that, also
+    # covering slow apt/npm mirrors on busy periods.
+    timeout-minutes: 5
     name: Console static gate
     runs-on: ubuntu-24.04
     steps:
@@ -314,7 +346,12 @@ jobs:
     if: github.ref_type == 'tag'
     needs: [setup-matrix, test]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # TODO(ci-calibration): no green tagged run exists in the Actions history,
+    # so there is no empirical duration to bound. The fast lane's full build
+    # plus tests lands at ~11 min and this lane adds a per-arch release build
+    # inside docker on top; 60 is a generous placeholder. Recalibrate to the
+    # first green duration + ~20%.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -368,7 +405,11 @@ jobs:
   # release-* artifacts, and creates the GitHub release with all three
   # platform archives attached.
   publish-release:
-    timeout-minutes: 15
+    # TODO(ci-calibration): no green tagged run exists in the Actions
+    # history; the job only downloads artifacts and creates the release.
+    # 30 is a generous default; recalibrate to the first green duration
+    # + ~20%.
+    timeout-minutes: 30
     name: Publish release
     if: github.ref_type == 'tag'
     needs: [test, windows, docker-simulation]
