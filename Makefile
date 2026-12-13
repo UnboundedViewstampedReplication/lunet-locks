@@ -81,33 +81,47 @@ build: ext
 
 # The uvr C ABI cdylib for tests/integration/superblock_roundtrip_test.tl.
 # The test resolves, in order: $UVR_LIB, build/libuvr.dylib, then the cargo
-# target layouts under ext/. This target produces build/libuvr.dylib by
-# linking the static libuvr_sb.a that the vendored Zig store in the sibling
-# uvr-core checkout emits (zig/build.sh with TB's pinned Zig 0.14.1, output
-# .tmp/uvr-reincarnation-build/libuvr_sb.a). -all_load pulls every archive
-# member in (a dylib link from an archive otherwise pulls in nothing). UVR_ROOT
-# defaults to the sibling checkout; override it for a uvr-core tree elsewhere
-# on disk. If the default Command Line Tools SDK is unusable (a malformed
-# libSystem.tbd), export SDKROOT pointing at a working macOS SDK.
+# target layouts under ext/. This target produces the shared library by
+# having the vendored Zig store in the sibling uvr-core checkout emit it
+# directly (zig build-lib -dynamic with TB's pinned Zig 0.14.1): a plain
+# link from the static archive misses Zig's own support objects
+# (__zig_probe_stack), so the dynamic emit IS the build. The same flags as
+# the sibling zig/build.sh, which the demo also builds from. UVR_ROOT
+# defaults to the sibling checkout; override it for a uvr-core tree
+# elsewhere on disk. If the default Command Line Tools SDK is unusable (a
+# malformed libSystem.tbd), export SDKROOT pointing at a working macOS SDK.
 UVR_ROOT ?= ../uvr-core
-UVR_SB_LIB := $(UVR_ROOT)/.tmp/uvr-reincarnation-build/libuvr_sb.a
+UVR_ZIG := $(UVR_ROOT)/zig/toolchain/zig/zig
 .PHONY: uvr-capi
-# The capi dylib is an integration-test convenience: it needs the sibling
-# uvr-core checkout, which CI does not have, so a tree without it skips
-# the link instead of failing the build. The round-trip test resolves its
-# own artifact and is picked up by the default suite walk (the file name
-# matches tested's *_test.tl pattern), where it skips cleanly when no
-# artifact loads.
+# The capi shared library needs the sibling uvr-core checkout (CI clones
+# one at the pinned rev into the default UVR_ROOT, with the TB toolchain
+# tree its zig/build.sh bootstraps); a tree without it skips the build
+# instead of failing it. The round-trip test resolves its own artifact and
+# is picked up by the default suite walk (the file name matches tested's
+# *_test.tl pattern), where it skips cleanly when no artifact loads.
 uvr-capi:
 	@if [ ! -x "$(UVR_ROOT)/zig/build.sh" ]; then \
 		echo "uvr-capi: no uvr-core checkout at $(UVR_ROOT), skipping"; \
 	else \
-		$(MAKE) $(UVR_SB_LIB) && mkdir -p build \
-		&& cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB); \
+		$(MAKE) $(UVR_ZIG) && mkdir -p build; \
+		if [ "$$(uname -s)" = "Darwin" ]; then \
+			UVR_OUT=build/libuvr.dylib; \
+		else \
+			UVR_OUT=build/libuvr.so; \
+		fi; \
+		(cd "$(UVR_ROOT)" && "$(CURDIR)/$(UVR_ZIG)" build-lib -dynamic -lc \
+			-O ReleaseSafe --dep stdx -Mroot=zig/root.zig \
+			-Mstdx=zig/stdx/stdx.zig \
+			-femit-bin="$(CURDIR)/build/$${UVR_OUT#build/}"); \
 	fi
 
-$(UVR_SB_LIB):
-	bash $(UVR_ROOT)/zig/build.sh
+# The pinned Zig 0.14.1 toolchain, installed by the download script vendored
+# (and tracked) in the sibling uvr-core checkout at zig/toolchain/. Nothing
+# else is needed: the dynamic emit compiles uvr-core's own vendored zig/
+# strip, and the zig store test suite is NOT run here — its tests do
+# O_DIRECT file IO that docker-overlay CI runners refuse.
+$(UVR_ZIG):
+	(cd "$(UVR_ROOT)/zig/toolchain" && bash download.sh)
 
 # The named lane for the superblock round-trip integration test: build the
 # uvr C ABI dylib first (skipping cleanly without the sibling uvr-core
