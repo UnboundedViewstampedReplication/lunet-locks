@@ -428,6 +428,17 @@ local function main(options: Options)
     assert(
         listener ~= nil, "server: TCP listen failed: " .. (listen_error or "unknown")
     )
+    -- The bound client endpoint is the one addressing fact the process owns
+    -- itself: a config whose client endpoint disagrees with the descriptor
+    -- shows up here, before any replication traffic is attempted.
+    log_membership(
+        "advisory-lock "
+            .. options.node
+            .. " start: serving clients on "
+            .. client_host
+            .. ":"
+            .. tostring(client_port)
+    )
 
     local pending: {string: Pending} = {}
     local forwarded_from: {string: string} = {}
