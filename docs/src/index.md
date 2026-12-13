@@ -76,3 +76,6 @@ supplied `lunet-run` is the project-local official `v0.21.6` runtime from
 Replication mechanics, wire behavior, and safety proofs belong to
 [uvr-core](https://github.com/lua-lunet/uvr-core). This repository
 deliberately does not duplicate them.
+
+Every command in this documentation runs from the checkout root against the
+pinned toolchain described in [Build and tests](build-and-tests.md).
