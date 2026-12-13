@@ -16,7 +16,11 @@ concurrency:
 
 jobs:
   deploy:
-    timeout-minutes: 15
+    # TODO(ci-calibration): this job has no green run yet — every recent
+    # push to main fails the deploy within seconds, far short of a useful
+    # empirical basis. 30 is a generous default until the first green run;
+    # then set it to that duration + ~20%.
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
