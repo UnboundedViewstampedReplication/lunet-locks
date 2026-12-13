@@ -42,7 +42,7 @@ contemporaneous commentary do not belong in the docs tree.
 ## Upstream engagement
 
 The replication core is the `uvr-core` git dependency (rev
-`5e4c684958c5acd8a6ef8e1d49a45126baea4eb9`). A
+`793573645b2fa8d0effe956a01f38e97de4e4156`). A
 serious correctness, safety, or replication bug found in that crate is a
 stop-and-report issue: file the issue against
 [lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) and surface
