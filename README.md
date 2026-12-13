@@ -142,3 +142,10 @@ built for full disaster recovery of a database — and it is incubated here
 because downstream uvr-core applications will want exactly this
 standby/DR shape. Full system description, attribution, and the licence
 facts: [`ext/tbio-core/AOF.md`](ext/tbio-core/AOF.md).
+
+## CI note
+
+Pushes to `main` are gated by the `setup-matrix` job, which diffs the push
+range to decide whether the code lanes (test, windows, docker-simulation)
+run; documentation-only pushes skip them while the console static gate
+still runs.
