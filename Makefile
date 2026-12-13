@@ -92,9 +92,17 @@ build: ext
 UVR_ROOT ?= ../uvr-core
 UVR_SB_LIB := $(UVR_ROOT)/.tmp/uvr-reincarnation-build/libuvr_sb.a
 .PHONY: uvr-capi
-uvr-capi: $(UVR_SB_LIB)
-	@mkdir -p build
-	cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB)
+# The capi dylib is an integration-test convenience: it needs the sibling
+# uvr-core checkout, which CI does not have, so a tree without it skips
+# the link instead of failing the build (the round-trip test resolves its
+# own artifact and is not part of the default suite walk).
+uvr-capi:
+	@if [ ! -x "$(UVR_ROOT)/zig/build.sh" ]; then \
+		echo "uvr-capi: no uvr-core checkout at $(UVR_ROOT), skipping"; \
+	else \
+		$(MAKE) $(UVR_SB_LIB) && mkdir -p build \
+		&& cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB); \
+	fi
 
 $(UVR_SB_LIB):
 	bash $(UVR_ROOT)/zig/build.sh
