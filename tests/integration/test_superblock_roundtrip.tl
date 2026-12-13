@@ -33,7 +33,8 @@ ffi.cdef(
     int32_t uvr_begin_stop(void);
     int32_t uvr_finish_stop(void);
     uint64_t uvr_sequence(void);
-    uint64_t uvr_incarnation(void);
+    int32_t uvr_incarnation(uint64_t* incarnation_lo,
+        uint64_t* incarnation_hi);
     int32_t uvr_marker(void);
     uint32_t uvr_member_count(void);
     int32_t uvr_member(uint32_t index, uint64_t* identity_lo,
@@ -58,7 +59,7 @@ local record Native
     uvr_begin_stop: function(): number
     uvr_finish_stop: function(): number
     uvr_sequence: function(): any
-    uvr_incarnation: function(): any
+    uvr_incarnation: function({any}, {any}): number
     uvr_marker: function(): number
     uvr_member_count: function(): number
     uvr_member: function(number, {any}, {any}, {any}, {any}): number
@@ -157,10 +158,21 @@ local native = load_capi()
 -- pair; the hex string is built byte-exact from the cdata so the comparison
 -- never passes through a Lua number.
 local function u64(hex_text: string): any
-    return ffi.new("uint64_t", hex_text)
+    -- LuaJIT's uint64_t constructor rejects hex strings ("cannot convert
+    -- 'string' to 'uint64_t'"), so the word is assembled byte-exact from
+    -- the hex text itself: two hex digits per byte, digit order
+    -- big-endian, in-memory order little-endian on the u64 cell.
+    local digits = (hex_text:gsub("^0x", "")) as string
+    assert(#digits == 16, "u64: want a 0x-prefixed 16-digit hex word")
+    local cell = ffi.new("uint64_t[1]") as {any}
+    local bytes = ffi.cast("uint8_t*", cell) as {integer}
+    for i = 0, 7 do
+        local value = tonumber(digits:sub(16 - i * 2, 17 - i * 2), 16)
+        bytes[i] = value as integer
+    end
+    return cell[0]
 end
 
-local ZERO = u64("0x0000000000000000")
 local ALL_ONES = u64("0xFFFFFFFFFFFFFFFF")
 
 local function u64_hex(word: any): string
@@ -222,11 +234,15 @@ local function scratch_dir(tag: string): string
     return dir
 end
 
--- Read the working identity back as a (lo, hi) pair: the ABI's incarnation
--- getter returns one u64, so the high word of the read-back is zero by
--- construction — which is precisely what a truncated slot looks like.
+-- Read the working identity back as a (lo, hi) pair: the fixed ABI's
+-- incarnation getter writes both words out through pointers, so the full
+-- 128-bit value crosses the boundary byte-exact.
 local function read_incarnation_hex(): string
-    return hex128(native.uvr_incarnation(), ZERO)
+    local lo = ffi.new("uint64_t[1]") as {any}
+    local hi = ffi.new("uint64_t[1]") as {any}
+    local rc = native.uvr_incarnation(lo, hi)
+    assert(rc == 0, "uvr_incarnation failed with rc " .. tostring(rc))
+    return hex128(lo[0], hi[0])
 end
 
 local function read_member_hex(index: number): (string, number)
@@ -271,7 +287,7 @@ tested.test(
             {
                 given = "member identity 0xDEADBEEF x4 added with one voting weight",
                 should = "op rc 0 and the member read back bit-exact",
-                expected = "0:" .. hex128(SYSTEM_LO, SYSTEM_HI),
+                expected = "0:" .. hex128(SYSTEM_LO, SYSTEM_HI) .. ":0",
                 actual = tostring(op)
                     .. ":"
                     .. member_hex
@@ -356,8 +372,8 @@ tested.test(
         tested.assert(
             {
                 given = "the stop round's sequence and identity",
-                should = "the sequence strictly advanced and the incarnation hex is unchanged",
-                expected = "advanced:" .. inc_before,
+                should = "the sequence strictly advanced (true) and the incarnation hex is unchanged",
+                expected = "true:" .. inc_before,
                 actual = (tostring((seq_after as number) > (seq_before as number)))
                     .. ":"
                     .. read_incarnation_hex(),
@@ -466,7 +482,8 @@ tested.test(
                 expected = "0:0:0:"
                     .. hex128(comp_inc_lo, comp_inc_hi)
                     .. ":"
-                    .. hex128(comp_system_lo, comp_system_hi),
+                    .. hex128(comp_system_lo, comp_system_hi)
+                    .. ":0",
                 actual = tostring(fmt)
                     .. ":"
                     .. tostring(opened)

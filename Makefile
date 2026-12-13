@@ -40,7 +40,7 @@ SIGNAL_BIN := examples/lease-sequencer/bin
 # lane). The lint gate runs the example crate in BOTH shapes.
 BENCH_DIR := examples/lease-sequencer
 BENCH_FEATURES := flight-recorder
-.PHONY: init deps build check test teal-suite smoke simulation simulation-test lunet-runtime docs clean ext ext-check ext-test example-check fmt lint hooks sh-check sh-smoke docker-build docker-simulation sanity release-images build-proof package package-verify bench
+.PHONY: init deps build uvr-capi check test teal-suite smoke simulation simulation-test lunet-runtime docs clean ext ext-check ext-test example-check fmt lint hooks sh-check sh-smoke docker-build docker-simulation sanity release-images build-proof package package-verify bench
 
 init:
 	@command -v mise >/dev/null 2>&1 || { echo "ERROR: mise is not on PATH. Install it from https://mise.jdx.dev and try again."; exit 1; }
@@ -74,6 +74,30 @@ hooks:
 
 build: ext
 	$(CYAN) build --prune
+	# Cyan's --prune deletes every non-Cyan artifact under build/, including
+	# the uvr capi dylib, so it is (re)linked after the prune (no-op when
+	# the static lib is already built).
+	$(MAKE) uvr-capi
+
+# The uvr C ABI cdylib for tests/integration/test_superblock_roundtrip.tl.
+# The test resolves, in order: $UVR_LIB, build/libuvr.dylib, then the cargo
+# target layouts under ext/. This target produces build/libuvr.dylib by
+# linking the static libuvr_sb.a that the vendored Zig store in the sibling
+# uvr-core checkout emits (zig/build.sh with TB's pinned Zig 0.14.1, output
+# .tmp/uvr-reincarnation-build/libuvr_sb.a). -all_load pulls every archive
+# member in (a dylib link from an archive otherwise pulls in nothing). UVR_ROOT
+# defaults to the sibling checkout; override it for a uvr-core tree elsewhere
+# on disk. If the default Command Line Tools SDK is unusable (a malformed
+# libSystem.tbd), export SDKROOT pointing at a working macOS SDK.
+UVR_ROOT ?= ../uvr-core
+UVR_SB_LIB := $(UVR_ROOT)/.tmp/uvr-reincarnation-build/libuvr_sb.a
+.PHONY: uvr-capi
+uvr-capi: $(UVR_SB_LIB)
+	@mkdir -p build
+	cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB)
+
+$(UVR_SB_LIB):
+	bash $(UVR_ROOT)/zig/build.sh
 
 sh-check:
 	shellcheck $(SIGNAL_BIN)/*.sh
