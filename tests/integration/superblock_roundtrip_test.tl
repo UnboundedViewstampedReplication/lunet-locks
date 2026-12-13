@@ -42,13 +42,13 @@ local tested = require("tested")
 -- pointer carries is exactly the Zig `extern struct` image.
 ffi.cdef(
     [[
-    typedef struct {
+    typedef struct __attribute__((aligned(16))) {
         uint64_t cluster_lo;
         uint64_t cluster_hi;
         uint64_t system_lo;
         uint64_t system_hi;
     } HostCoordinates;
-    typedef struct {
+    typedef struct __attribute__((aligned(16))) {
         uint64_t value_lo;
         uint64_t value_hi;
     } Identity;
@@ -282,11 +282,36 @@ local record CoordinatesCdata
     system_hex: function(CoordinatesCdata): string
 end
 
+-- Allocated entity storage: the cdef pins both entities to a 16-byte
+-- boundary (`__attribute__((aligned(16)))`), because the Zig capi
+-- dereferences the u128 seats with 16-byte-aligned vector loads — the
+-- x86_64 build emits vmovaps straight off the caller's HostCoordinates /
+-- Identity pointers (verified in the cross-compiled object) — and
+-- LuaJIT's plain ffi.new allocations are only 8-aligned in the general
+-- case. An 8-aligned entity faults with SIGSEGV on x86_64; arm64's
+-- register-pair loads tolerate it, which is why the mac lane passes and
+-- the linux lane segfaulted. The attribute only over-aligns the cdata
+-- allocation; the struct byte image the pointer carries is unchanged
+-- (each is a u64 word quad either side of the capi seam). The assert
+-- pins the invariant at construction time: the address is far below
+-- 2^53, so the check is exact arithmetic — it cannot false-fire, and it
+-- turns a future allocator change into a loud failure instead of a
+-- silent segfault.
+local function entity(kind: string, self: any): any
+    assert(
+        tonumber(ffi.cast("uintptr_t", ffi.cast(kind .. "*", self))) % 16 == 0,
+        "entity: the "
+            .. kind
+            .. " cdata must sit on a 16-byte boundary (the capi's u128 loads are 16-aligned)"
+    )
+    return self
+end
+
 local identity_metatype = ffi.metatype(
     "Identity",
     {
         __new = function(ctype: any, hex_text: string): any
-            local self = ffi.new(ctype as string) as {string: any}
+            local self = entity("Identity", ffi.new(ctype as string)) as {string: any}
             if hex_text ~= nil then
                 local hi, lo = split128(hex_text)
                 self.value_lo, self.value_hi = words_to_pair(hi .. lo)
@@ -305,7 +330,8 @@ local host_coordinates_metatype = ffi.metatype(
     "HostCoordinates",
     {
         __new = function(ctype: any, cluster_hex: string, system_hex: string): any
-            local self = ffi.new(ctype as string) as {string: any}
+            local self = entity("HostCoordinates", ffi.new(ctype as string))
+                as {string: any}
             if cluster_hex ~= nil then
                 local cluster_hi, cluster_lo = split128(cluster_hex)
                 self.cluster_lo, self.cluster_hi = words_to_pair(
