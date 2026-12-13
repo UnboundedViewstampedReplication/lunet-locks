@@ -84,29 +84,42 @@ build: ext
 # target layouts under ext/. This target produces build/libuvr.dylib by
 # linking the static libuvr_sb.a that the vendored Zig store in the sibling
 # uvr-core checkout emits (zig/build.sh with TB's pinned Zig 0.14.1, output
-# .tmp/uvr-reincarnation-build/libuvr_sb.a). -all_load pulls every archive
-# member in (a dylib link from an archive otherwise pulls in nothing). UVR_ROOT
+# .tmp/uvr-reincarnation-build/libuvr_sb.a). The whole-archive link pulls
+# every archive member in (a shared link from an archive otherwise pulls in
+# nothing): `-all_load` on macOS, `--whole-archive` on Linux/GNU ld. UVR_ROOT
 # defaults to the sibling checkout; override it for a uvr-core tree elsewhere
 # on disk. If the default Command Line Tools SDK is unusable (a malformed
 # libSystem.tbd), export SDKROOT pointing at a working macOS SDK.
 UVR_ROOT ?= ../uvr-core
 UVR_SB_LIB := $(UVR_ROOT)/.tmp/uvr-reincarnation-build/libuvr_sb.a
 .PHONY: uvr-capi
-# The capi dylib is an integration-test convenience: it needs the sibling
-# uvr-core checkout, which CI does not have, so a tree without it skips
-# the link instead of failing the build. The round-trip test resolves its
-# own artifact and is picked up by the default suite walk (the file name
-# matches tested's *_test.tl pattern), where it skips cleanly when no
-# artifact loads.
+# The capi dylib needs the sibling uvr-core checkout (CI clones one at the
+# pinned rev into the default UVR_ROOT, with the TB toolchain tree its
+# zig/build.sh bootstraps); a tree without it skips the link instead of
+# failing the build. The round-trip test resolves its own artifact and is
+# picked up by the default suite walk (the file name matches tested's
+# *_test.tl pattern), where it skips cleanly when no artifact loads.
 uvr-capi:
 	@if [ ! -x "$(UVR_ROOT)/zig/build.sh" ]; then \
 		echo "uvr-capi: no uvr-core checkout at $(UVR_ROOT), skipping"; \
 	else \
-		$(MAKE) $(UVR_SB_LIB) && mkdir -p build \
-		&& cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB); \
+		$(MAKE) $(UVR_SB_LIB) && mkdir -p build; \
+		if [ "$(shell uname -s)" = "Darwin" ]; then \
+			cc -shared -Wl,-all_load -o build/libuvr.dylib $(UVR_SB_LIB); \
+		else \
+			cc -shared -Wl,--whole-archive $(UVR_SB_LIB) \
+				-Wl,--no-whole-archive -o build/libuvr.so; \
+		fi \
 	fi
 
 $(UVR_SB_LIB):
+	# The vendored TB tree zig/build.sh builds against (TigerBeetle 0.17.9,
+	# source only; the same clone the upstream demo build.sh makes).
+	@if [ ! -d "$(UVR_ROOT)/.tmp/tb-0.17.9/src" ]; then \
+		git clone --depth 1 --branch 0.17.9 --filter=blob:none \
+			https://github.com/tigerbeetle/tigerbeetle.git \
+			"$(UVR_ROOT)/.tmp/tb-0.17.9"; \
+	fi
 	bash $(UVR_ROOT)/zig/build.sh
 
 # The named lane for the superblock round-trip integration test: build the

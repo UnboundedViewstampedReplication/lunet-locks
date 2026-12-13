@@ -223,16 +223,15 @@ jobs:
           path: lunet-locks-${{ matrix.target_key }}.tar.gz
           retention-days: 5
 
-  # The named superblock round-trip lane: builds the uvr C ABI cdylib via
-  # the existing `make uvr-capi` target (which skips cleanly when no
-  # sibling uvr-core checkout exists — the runner never has one) and runs
-  # tests/integration/superblock_roundtrip_test.tl explicitly. The default
-  # suite walk in the test job also picks the file up; this lane is the
-  # belt-and-braces named path for the artifact dependency, so a walk
-  # regression cannot silently drop the round-trip again.
+  # The named superblock round-trip lane. The test job's default suite walk
+  # also picks the file up; this lane names the artifact dependency and
+  # builds the real native stack first — uvr-core at the rev
+  # ext/advisory_lock/Cargo.toml pins, cloned into the default sibling
+  # UVR_ROOT — so the phases run for real on the runner, not as the
+  # walk's skip.
   uvr-roundtrip:
     if: github.ref_type == 'tag' || needs.setup-matrix.outputs.code == 'true'
-    timeout-minutes: 10
+    timeout-minutes: 20
     name: uvr superblock round-trip
     needs: setup-matrix
     runs-on: ubuntu-24.04
@@ -260,7 +259,17 @@ jobs:
             sleep 20
           done
           exit 1
-      - name: Build the uvr C ABI dylib (skips without the sibling uvr-core)
+      - name: Clone uvr-core at the pinned rev (the sibling UVR_ROOT)
+        # The Makefile's uvr-capi target builds the vendored Zig store from
+        # the sibling checkout at ../uvr-core; the rev it must be at is the
+        # one ext/advisory_lock/Cargo.toml pins, parsed out of the manifest
+        # so the two can never drift.
+        run: |
+          REV=$(sed -n 's/^vrr = .*rev = "\([0-9a-f]*\)".*/\1/p' ext/advisory_lock/Cargo.toml)
+          test -n "$REV"
+          git clone https://github.com/lua-lunet/uvr-core.git ../uvr-core
+          git -C ../uvr-core checkout "$REV"
+      - name: Build the uvr C ABI dylib (the TB toolchain clone + Zig build)
         run: make uvr-capi LUAJIT_DIR=/opt/luajit-shim
       - name: Run the superblock round-trip test
         run: make uvr-roundtrip LUAJIT_DIR=/opt/luajit-shim
