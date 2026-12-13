@@ -223,6 +223,48 @@ jobs:
           path: lunet-locks-${{ matrix.target_key }}.tar.gz
           retention-days: 5
 
+  # The named superblock round-trip lane: builds the uvr C ABI cdylib via
+  # the existing `make uvr-capi` target (which skips cleanly when no
+  # sibling uvr-core checkout exists — the runner never has one) and runs
+  # tests/integration/superblock_roundtrip_test.tl explicitly. The default
+  # suite walk in the test job also picks the file up; this lane is the
+  # belt-and-braces named path for the artifact dependency, so a walk
+  # regression cannot silently drop the round-trip again.
+  uvr-roundtrip:
+    if: github.ref_type == 'tag' || needs.setup-matrix.outputs.code == 'true'
+    timeout-minutes: 10
+    name: uvr superblock round-trip
+    needs: setup-matrix
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes luajit libluajit-5.1-dev luarocks perl
+          # LuaJIT shim prefix; see the test job for why this exists.
+          sudo mkdir -p /opt/luajit-shim/bin
+          sudo ln -sf /usr/bin/luajit /opt/luajit-shim/bin/lua
+          sudo ln -sf /usr/bin/luajit /opt/luajit-shim/bin/luajit
+          sudo ln -sfn /usr/include /opt/luajit-shim/include
+          sudo ln -sfn /usr/lib /opt/luajit-shim/lib
+      - uses: jdx/mise-action@v2
+      - name: Install project Lua tools
+        # See the test job for why this retries.
+        run: |
+          for attempt in 1 2 3; do
+            if make deps LUAJIT_DIR=/opt/luajit-shim; then exit 0; fi
+            echo "make deps failed (attempt ${attempt} of 3)" >&2
+            sleep 20
+          done
+          exit 1
+      - name: Build the uvr C ABI dylib (skips without the sibling uvr-core)
+        run: make uvr-capi LUAJIT_DIR=/opt/luajit-shim
+      - name: Run the superblock round-trip test
+        run: make uvr-roundtrip LUAJIT_DIR=/opt/luajit-shim
+
   windows:
     name: windows
     needs: test
