@@ -25,3 +25,7 @@ ext/tbio-core/zig/zig-out/
 
 # Python bytecode from the disk harness runs.
 __pycache__/
+
+# The durable `<state>.wal` files: runtime state, never source. A run with a
+# relative state path leaves one beside it; none of them belongs in the tree.
+*.wal

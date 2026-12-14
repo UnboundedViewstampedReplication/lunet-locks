@@ -121,6 +121,7 @@ make lint            # reject unformatted Teal
 make build           # Rust checks/tests/release cdylib, then Cyan output
 make check           # build, all Teal type checks, and the Teal suite
 make test            # the same gate under its validation name
+make uvr-roundtrip   # the superblock round-trip lane (builds the uvr C ABI dylib first)
 make lunet-runtime   # fetch and verify Lunet v0.21.6 locally
 make smoke           # build and run the three-process service smoke test
 make simulation      # 30s TCP-NDJSON three-datacenter lease failover demo
@@ -171,7 +172,7 @@ does not take over within five seconds. Logs and node process state are kept in
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
 `uvr-core` source at its pinned rev
-`fd28c810de81a9d500fbd05b50c9e95dbe52f2a8` into the vendor directory — and the
+`142ea59561fbfb4301194d2ef0f72312c6de41c8` into the vendor directory — and the
 `ext/tbio-core` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig

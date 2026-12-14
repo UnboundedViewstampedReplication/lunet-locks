@@ -47,12 +47,12 @@ were verified against the crates.io licence field for each pinned version.
 | `tracing-attributes` | 0.1.31 | MIT | proc-macro of `tracing` |
 | `tracing-core` | 0.1.36 | MIT | dependency of `tracing` |
 | `io-uring` | 0.7.15 | MIT OR Apache-2.0 | Linux-only direct dependency, compiled into the cdylib |
-| `vrr` (package `uvr-core`) | git rev `fd28c810de81a9d500fbd05b50c9e95dbe52f2a8` (crate version `0.16.0`) | MIT | git dependency at that rev, linked into the cdylib |
+| `vrr` (package `uvr-core`) | git rev `142ea59561fbfb4301194d2ef0f72312c6de41c8` (crate version `0.16.0`) | MIT | git dependency at that rev, linked into the cdylib |
 | `proptest` | 1.11.0 | MIT OR Apache-2.0 | dev-dependency; tests only, not shipped |
 
 The `vrr` dependency is the upstream `uvr-core` crate, fetched by cargo
 from [lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) at rev
-`fd28c810de81a9d500fbd05b50c9e95dbe52f2a8` (crate version `0.16.0`; the same
+`142ea59561fbfb4301194d2ef0f72312c6de41c8` (crate version `0.16.0`; the same
 rev is what both committed `Cargo.lock` files record). Its MIT licence and the upstream
 copyright (Copyright (c) 2026 Simon Massey) are verified against the
 upstream `LICENSE` and `Cargo.toml` (`license = "MIT"`) at that rev; no
@@ -117,7 +117,7 @@ attribution obligations met by this file and the shipped `LICENSE`.
 ## Statement on bugs in vendored and derived code
 
 Bugs in the `uvr-core` git dependency (rev
-`fd28c810de81a9d500fbd05b50c9e95dbe52f2a8`) or the derived
+`142ea59561fbfb4301194d2ef0f72312c6de41c8`) or the derived
 `console/assets/styles.css` are routed to this project in the first
 instance only. We reproduce the bug against the consumed version and, when
 the defect exists upstream, report it to the upstream project so both

@@ -1,4 +1,3 @@
--- CI proof: trivial comment-only change to exercise the full matrix on a main push.
 -- The u32/u16 big-endian word codecs the wire packets ride: one statement
 -- of the four conversions, shared by the admin verb wire, the membership
 -- snapshot wire, and the transport packets. The words are big-endian; a
