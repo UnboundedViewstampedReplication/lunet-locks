@@ -55,7 +55,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, trace, warn};
 use vrr::configuration::{EraTable, INIT_SLOT, MAX_MEMBERS, SystemOperation, VOID_SLOT};
 use vrr::effects::{Effect, Stability};
-use vrr::ids::{Ballot, Era, NodeId, Operation, OperationId, Slot, SystemId, Tick, View};
+use vrr::ids::{Ballot, Era, HostId, NodeId, Operation, OperationId, Slot, Tick, View};
 use vrr::journal::{Journal, LogEntry, Payload, SegmentedLog};
 use vrr::lifecycle::{self, BootError, BootOutcome, Bumped, LifecycleStore, Session, Vouched};
 use vrr::message::{Body, Message};
@@ -211,9 +211,9 @@ pub struct Node {
     fault_note: Option<String>,
     /// The durable host identifier and the identity it superseded, when
     /// the marker read supplied one. Dirty boots re-announce until seated.
-    reincarnation: Option<(SystemId, Option<NodeId>)>,
+    reincarnation: Option<(HostId, Option<NodeId>)>,
     /// The descriptor row's host identifier for each transport address.
-    system_by_transport: HashMap<u32, SystemId>,
+    system_by_transport: HashMap<u32, HostId>,
     last_view: Option<(u32, u32)>,
     last_leader: Option<NodeId>,
     last_config_era: Option<u32>,
@@ -1348,7 +1348,7 @@ impl Node {
         if transport == 0 || !identity.is_lawful() {
             return INVALID;
         }
-        let Some(system) = SystemId::new(system) else {
+        let Some(system) = HostId::new(system) else {
             return INVALID;
         };
         if self.identity_by_transport.get(&transport) == Some(&identity)
@@ -1508,7 +1508,7 @@ impl Node {
         } else {
             position
         };
-        let join_system = match SystemId::new(system) {
+        let join_system = match HostId::new(system) {
             Some(system) => system,
             None => return INVALID,
         };
@@ -2128,7 +2128,7 @@ pub(crate) fn read_view_record(path: &Path) -> std::io::Result<Option<ViewRecord
 struct BootDecision {
     session: Session<GateStore>,
     identity: NodeId,
-    system: SystemId,
+    system: HostId,
     vouched: Option<Vouched>,
     pair: Option<Bumped>,
     flush: Option<FlushOutcome>,
@@ -2138,7 +2138,7 @@ struct BootDecision {
 fn boot_gate(
     disk: &dyn Disk,
     store: GateStore,
-    system: SystemId,
+    system: HostId,
     genesis_identity: NodeId,
     recovery: Option<(&RecoveryFlush, &Path)>,
 ) -> Result<BootDecision, i32> {
@@ -2456,7 +2456,7 @@ fn node_from_sink(
         .iter()
         .filter(|member| !member.joined)
         .map(|member| vrr::configuration::Member {
-            system: SystemId::new(member.system).expect("the descriptor refuses system zero"),
+            system: HostId::new(member.system).expect("the descriptor refuses system zero"),
             node: NodeId::new(member.identity),
             weight: vrr::configuration::Weight(1),
         })
@@ -2464,7 +2464,7 @@ fn node_from_sink(
     let Some(own_member) = members.iter().find(|member| member.name == own) else {
         return Err(refused_descriptor());
     };
-    let system = match SystemId::new(own_member.system) {
+    let system = match HostId::new(own_member.system) {
         Some(system) => system,
         None => return Err(refused_descriptor()),
     };
@@ -2675,7 +2675,7 @@ fn node_from_sink(
         .map(|member| {
             (
                 member.transport,
-                SystemId::new(member.system).expect("the descriptor refuses system zero"),
+                HostId::new(member.system).expect("the descriptor refuses system zero"),
             )
         })
         .collect();
