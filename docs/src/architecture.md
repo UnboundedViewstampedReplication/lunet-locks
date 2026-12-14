@@ -48,10 +48,10 @@ descriptor. Each descriptor line is one flattened JSON object
 Each entry's `id` is that replica's transport/address id: an
 admin-assigned, sparse, never-recycled u32 naming the descriptor's
 addressing row, never the protocol identity. `system` is the
-sysadmin-assigned non-zero u16 system identifier, checked against the
+sysadmin-assigned non-zero u16 host identifier, checked against the
 marker on every boot; `identity` is the genesis life's non-zero 128-bit
 protocol identity in canonical decimal-string form, shared identically by
-every replica's descriptor — a recycled transport id, system identifier,
+every replica's descriptor — a recycled transport id, host identifier,
 or identity would alias a superseded life or a superseded addressing row.
 The descriptor lists at
 least three genesis members; the genesis lines, in
@@ -150,9 +150,9 @@ join/increment/decrement/leave sequences.
 
 Endpoint addressing moves with two of the verbs. A `join` adds the joining
 member's addressing row on every replica: the leader binds the joiner's
-transport row to its system identifier and 128-bit identity before driving
+transport row to its host identifier and 128-bit identity before driving
 the reconfiguration, and broadcasts an application-level `ADMIN` packet at
-proposal time carrying the transport id, the system identifier, the
+proposal time carrying the transport id, the host identifier, the
 identity's sixteen bytes, the name, and the endpoint (additive and
 idempotent at the peers, safe before the commit because the core sends
 nothing to a pre-commit non-member; every peer binds the same row the same
@@ -224,7 +224,7 @@ port exactly match a descriptor endpoint. It then decodes this outer envelope:
 membership snapshot. The
 fingerprint is the first 16 lowercase hexadecimal characters of SHA-256 over a
 domain-separated, length-delimited encoding of the **genesis** membership in
-descriptor line order (transport id, system identifier, identity, name,
+descriptor line order (transport id, host identifier, identity, name,
 IPv4 endpoint, and port). The deployment's
 identity is its founding membership, so the same fingerprint is stable across
 live superset growth — a joining member's descriptor never quarantines the
@@ -257,7 +257,7 @@ limit; the host owns packetization, bounding every datagram to one IPv4/IPv6
 UDP payload (65,507 bytes). The adapter reports each queued send's era, view,
 and slot from the encoded message's header so the host never has to decode
 it. The one VRR body the host does decode is
-`Reincarnation { system, old }`: the system identifier keys the
+`Reincarnation { system, old }`: the host identifier keys the
 reincarnation and `old` names the superseded identity — the restarted
 replica's addressing notice, described under Reincarnation below.
 
@@ -269,7 +269,7 @@ Forwarding packets have distinct application tags inside the peer envelope:
 - `forward-response`: canonical message ID plus the JSON reply;
 - `not-leader`: canonical message ID plus the responder's current era and
   view, each an unsigned 32-bit big-endian value;
-- `ADMIN`: a membership change (a join's transport id, system identifier,
+- `ADMIN`: a membership change (a join's transport id, host identifier,
   128-bit identity, name, and endpoint, or a
   leave's transport id), length-delimited and strictly shaped; a payload that does
   not decode is dropped, never partially applied.
@@ -396,7 +396,7 @@ heartbeat and election loops both drive it, and the core's configured
 primary-timeout knob — five seconds of primary silence — is what fences a
 backup into the next view. The service's recovery loop drives the fenced-boot
 attempt while a replica is recovering: the drive ticks the core and, on a
-reincarnated node, re-announces its system identifier and superseded
+reincarnated node, re-announces its host identifier and superseded
 identity.
 
 The durable marker is the `<state>.superblock` file beside the state path:
@@ -406,7 +406,7 @@ lifecycle transition quorum-writes the copies with forced I/O (verified
 at the three-of-four write quorum) and the boot classification reads the
 highest-sequence read quorum (two of four), so a marker write that did
 not reach its quorum is invisible to it. The record carries the host
-coordinates — the cluster number and the system identifier — the opaque
+coordinates — the cluster number and the host identifier — the opaque
 128-bit identity, the lifecycle state, and its readable state string:
 there is no single-file projection, no crash counter, and no field of the
 identity that decodes into host coordinates. Each copy carries its
@@ -416,7 +416,7 @@ record from the same constant table that names the codes —
 so a raw hexdump of a written block reads the state directly, and a
 write can never stamp disagreeing halves. The boot read validates every
 copy's checksum before any classification logic, checks the host
-coordinates against the configured cluster number and system identifier,
+coordinates against the configured cluster number and host identifier,
 and enforces the two halves' agreement: a bad checksum on any copy, a
 marker written for a different cluster or system, or a checksum-valid copy
 whose padded name disagrees with its numeric state, is a loud log and a
@@ -429,7 +429,7 @@ resolves by the stated thresholds, with the non-unanimity fully logged
 at the moment of resolution (which copies, their states, their
 sequences); a unanimous read logs nothing special. Windows keeps its
 documented single-file exception to this store: one durable 43-byte
-record — magic/version, cluster number, system identifier, the opaque
+record — magic/version, cluster number, host identifier, the opaque
 identity's sixteen bytes, the state code, and a CRC-32 checksum —
 replacing the four-copy construction, never projecting beside it. The
 adopted membership facts keep a lazy, never-fsynced copy beside them —
@@ -467,12 +467,12 @@ under the saved identity, era, and view.
 A dirty restart reincarnates the replica — the core's Crash-Stop-Self-Evict
 protocol. There is no same-identity recovery after volatile-state loss: the
 boot mints a fresh 128-bit identity — a random UUID v4, opaque, never
-derived from the system identifier or any counter — and writes nothing
+derived from the host identifier or any counter — and writes nothing
 before announcing. The reincarnation announcement carries the system
 identifier and the superseded identity, so the leader resolves the old
 identity it must evict; the reopened replica joins at weight zero and is
 walked back to voting weight by the leader's forced sequence. A wrong
-cluster number or a wrong system identifier refuses the boot before any
+cluster number or a wrong host identifier refuses the boot before any
 announcement.
 
 Durability is a stated property of the design. Under `Stability::Volatile`

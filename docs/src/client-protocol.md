@@ -169,7 +169,7 @@ exactly the same level as the lock verbs — the TCP client channel has no
 separate authentication, and any client that can acquire locks can propose
 membership changes to the leader.
 
-A `join` names the new member's transport id, system identifier, 128-bit
+A `join` names the new member's transport id, host identifier, 128-bit
 identity, name, and client-or-peer endpoint; the
 other three name only the transport id:
 
@@ -213,5 +213,5 @@ above weight 0 is refused, and a `decrement` or `leave` that would leave
 fewer than three voters is refused at the leader's admission with the
 `voting-floor` acknowledgment. Ids are the deployment descriptor's
 admin-assigned, never-recycled transport ids; the join's `system` is the
-new member's non-zero system identifier and its `identity` the member's
+new member's non-zero host identifier and its `identity` the member's
 non-zero 128-bit identity as a decimal string.

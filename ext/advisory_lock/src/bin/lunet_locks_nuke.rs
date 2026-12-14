@@ -35,7 +35,7 @@ struct Args {
     #[arg(long)]
     cluster: Option<u128>,
 
-    /// System identifier for a reset.
+    /// Host identifier for a reset.
     #[arg(long)]
     set_system: Option<u16>,
 
@@ -97,7 +97,7 @@ fn run(args: &Args) -> i32 {
         return EXIT_USAGE;
     };
     if system == 0 {
-        eprintln!("{PREFIX}: the system identifier must be nonzero");
+        eprintln!("{PREFIX}: the host identifier must be nonzero");
         return EXIT_USAGE;
     }
     let identity = match parse_identity(identity) {

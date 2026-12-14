@@ -6,7 +6,7 @@
 //! Three names are deliberately separate. The **cluster number** selects
 //! the deployment's environment and is passed on the command line, written
 //! when the marker file is created, and checked on every boot. The
-//! **system identifier** is the human-assigned name of this box (for
+//! **host identifier** is the human-assigned name of this box (for
 //! example `node 0`); it comes from the deployment descriptor, is checked
 //! against the record on every boot, and keys reincarnation. A mismatch
 //! on either name refuses the boot: a state file on the wrong box or in
@@ -14,7 +14,7 @@
 //!
 //! The **identity** is the opaque value the core carries in its protocol.
 //! It is a 128-bit random value minted for each new life, not a counter
-//! and not the system identifier. A clean boot trusts the flushed record
+//! and not the host identifier. A clean boot trusts the flushed record
 //! and resumes with its saved identity, era and view. A crashed boot
 //! mints a new identity, announces reincarnation keyed by the system
 //! identifier, and joins at weight zero while the leader maps that system
@@ -209,10 +209,10 @@ pub struct Node {
     sweep_seq: u64,
     /// The recorded reason of the first self-arrest observation.
     fault_note: Option<String>,
-    /// The durable system identifier and the identity it superseded, when
+    /// The durable host identifier and the identity it superseded, when
     /// the marker read supplied one. Dirty boots re-announce until seated.
     reincarnation: Option<(SystemId, Option<NodeId>)>,
-    /// The descriptor row's system identifier for each transport address.
+    /// The descriptor row's host identifier for each transport address.
     system_by_transport: HashMap<u32, SystemId>,
     last_view: Option<(u32, u32)>,
     last_leader: Option<NodeId>,

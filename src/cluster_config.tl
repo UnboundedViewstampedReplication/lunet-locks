@@ -5,7 +5,7 @@
 --
 -- Contract:
 -- - `id` is the host transport/address id, never a protocol identity.
---   `system` is the non-zero u16 system identifier checked against the
+--   `system` is the non-zero u16 host identifier checked against the
 --   marker on every boot. `identity` is the non-zero 128-bit genesis
 --   identity in canonical decimal-string form; Lua numbers cannot hold
 --   u128. Dirty boots mint an opaque replacement identity known only

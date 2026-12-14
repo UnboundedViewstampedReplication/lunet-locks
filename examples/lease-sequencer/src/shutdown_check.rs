@@ -15,7 +15,7 @@
 //!   `stop: drained and the drain proven; ...`), demands a final marker
 //!   showing flushed or stopped at that identity: the superblock quorum
 //!   classification is read with the node's own host coordinates —
-//!   cluster 0 and the system identifier the node's boot records name —
+//!   cluster 0 and the host identifier the node's boot records name —
 //!   and the identity bytes stay opaque. A log claiming a clean flush
 //!   whose copies do not show it is INCONSISTENCY, reported with the log
 //!   file, line, the record's timestamp, and the copy states. An earlier
@@ -25,7 +25,7 @@
 //! * the reverse: a final marker showing flushed/stopped with no stop
 //!   record anywhere in the node's logs is INCONSISTENCY.
 //! * the superblock's host coordinates are a boot guard: the
-//!   classification uses the node's own recorded system identifier and
+//!   classification uses the node's own recorded host identifier and
 //!   refuses — an INCONSISTENCY finding — when the logs carry none, and
 //!   never guesses one.
 //! * the stop path's records are ordered (stop-begin, drain, flushed)
@@ -48,7 +48,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tbio::marker::{self, Classified, MarkerConfig, MarkerState};
 
 /// The example's marker cluster number: the one the nodes' marker stores
-/// write (`--cluster 0`, the default the rig runs). The system identifier
+/// write (`--cluster 0`, the default the rig runs). The host identifier
 /// is the other half of the marker's host coordinates; it is read per node
 /// from the node's own boot records, never guessed.
 const CLUSTER: u128 = 0;
@@ -187,7 +187,7 @@ fn explicit_ts(line: &str) -> Option<u64> {
     None
 }
 
-/// The node's own system identifier, as its boot logs recorded it: the
+/// The node's own host identifier, as its boot logs recorded it: the
 /// `node-provisioned` record's `system` field (the descriptor row the
 /// node booted under — the same identifier the marker store wrote).
 /// The latest boot's record wins. `None` when no boot record carries it;
@@ -543,8 +543,8 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
 
     if system.is_none() {
         findings.push(format!(
-            "INCONSISTENCY [{token}] system-identifier-unavailable: no \
-node-provisioned record in this node's logs names its system identifier; the \
+            "INCONSISTENCY [{token}] host-identifier-unavailable: no \
+node-provisioned record in this node's logs names its host identifier; the \
 marker's host coordinates cannot be guessed, so no superblock is classified"
         ));
     }
@@ -654,7 +654,7 @@ drained-and-flushed stop record for this node",
                 (None, None) => findings.push(if copy.superblock.is_some() {
                     format!(
                         "INCONSISTENCY [{token}] unclassifiable-superblock: the \
-superblock at {} exists but the node's system identifier is absent from its \
+superblock at {} exists but the node's host identifier is absent from its \
 logs; the check refuses to guess the marker's host coordinates{copies}{}",
                         display_rel(&copy.base, root),
                         log_record.as_deref().unwrap_or(""),

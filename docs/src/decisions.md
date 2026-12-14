@@ -216,7 +216,7 @@ must be durable.
 **The substrates are settled with numbers.**
 
 - The lifecycle marker store is not the snapshot's substrate. Its record
-  is one 112-byte lifecycle fact — cluster number, system identifier,
+  is one 112-byte lifecycle fact — cluster number, host identifier,
   opaque identity, state — and every marker round forces four
   sector-aligned zone writes. It fences; it does not hold a table.
 - The AOF is not the snapshot's substrate. The AOF is the

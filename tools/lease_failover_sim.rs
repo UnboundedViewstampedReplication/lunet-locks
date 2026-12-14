@@ -349,7 +349,7 @@ fn holder_in(reply: &str, known_holders: &[String]) -> Option<usize> {
 /// identifier) and `identity` (an opaque non-zero u128 decimal string).
 /// Line order is the genesis succession sequence (n1 is the genesis
 /// primary). Each id is the packed pair (system half, crash counter 1)
-/// — the system identifier in the high sixteen bits, the genesis life's
+/// — the host identifier in the high sixteen bits, the genesis life's
 /// crash counter in the low sixteen (docs/src/architecture.md, the
 /// deployment descriptor).
 const DESCRIPTOR_JSONL: &str = concat!(
