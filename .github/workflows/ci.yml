@@ -273,6 +273,33 @@ jobs:
         run: make uvr-capi LUAJIT_DIR=/opt/luajit-shim
       - name: Run the superblock round-trip test
         run: make uvr-roundtrip LUAJIT_DIR=/opt/luajit-shim
+      - name: Diagnose the capi lane (temporary probe — format leaves what on disk?)
+        if: failure()
+        run: |
+          set -x
+          mkdir -p .tmp/diag
+          cat > .tmp/diag/probe.lua <<'EOF'
+          local ffi = require("ffi")
+          local lib = ffi.load("build/libuvr.so")
+          ffi.cdef[[
+            typedef struct __attribute__((aligned(16))) { unsigned long long cluster[2]; unsigned long long system[2]; } Coords;
+            typedef struct __attribute__((aligned(16))) { unsigned long long value[2]; } Ident;
+            int uvr_format(const char*, const char*, const Coords*, const Ident*);
+            int uvr_open(const char*, const char*, const Coords*);
+            int uvr_marker(void);
+          ]]
+          local c = ffi.new("Coords"); c.cluster[0]=0x1111111111111111ULL; c.cluster[1]=0x1111111111111111ULL
+          c.system[0]=0x2222222222222222ULL; c.system[1]=0x2222222222222222ULL
+          local i = ffi.new("Ident"); i.value[0]=0x3333333333333333ULL; i.value[1]=0x3333333333333333ULL
+          print("format rc:", lib.uvr_format(".tmp/diag", "probe.tbio", c, i))
+          print("open rc:", lib.uvr_open(".tmp/diag", "probe.tbio", c))
+          print("marker rc:", lib.uvr_marker())
+          EOF
+          LUAJIT_DIR=/opt/luajit-shim ./.rocks/bin/lua .tmp/diag/probe.lua 2>&1 || /opt/luajit-shim/bin/luajit .tmp/diag/probe.lua
+          ls -la .tmp/diag/
+          xxd .tmp/diag/probe.tbio 2>/dev/null | head -8
+          xxd .tmp/diag/probe.tbio 2>/dev/null | wc -l
+
 
   windows:
     name: windows
