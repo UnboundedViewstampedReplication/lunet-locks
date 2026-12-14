@@ -47,7 +47,7 @@ const DETECTOR: &str = "sloppy-timeout";
 struct ClusterNode {
     id: u32,
     identity: u128,
-    system: u16,
+    system: u128,
     name: String,
     host: String,
     port: u16,
@@ -250,9 +250,9 @@ fn init_tracing(log_path: &str) -> WorkerGuard {
     guard
 }
 
-fn parse_system(value: &str, source: &str) -> u16 {
-    let system = value.parse::<u16>().unwrap_or_else(|_| {
-        eprintln!("lease-sequencer: {source} host identifier must be a nonzero u16");
+fn parse_system(value: &str, source: &str) -> u128 {
+    let system = value.parse::<u128>().unwrap_or_else(|_| {
+        eprintln!("lease-sequencer: {source} host identifier must be a nonzero u128");
         exit(2);
     });
     if system == 0 {
@@ -287,16 +287,6 @@ fn parse_config(path: &str) -> Vec<ClusterNode> {
         let genesis =
             value["genesis"].as_str() == Some("true") || value["genesis"].as_bool() == Some(true);
         let system = match &value["system"] {
-            serde_json::Value::Number(number) => {
-                let Some(system) = number
-                    .as_u64()
-                    .and_then(|system| u16::try_from(system).ok())
-                else {
-                    eprintln!("lease-sequencer: descriptor line without a valid host identifier");
-                    exit(2);
-                };
-                parse_system(&system.to_string(), "descriptor")
-            }
             serde_json::Value::String(system) => parse_system(system, "descriptor"),
             _ => {
                 eprintln!("lease-sequencer: descriptor line without a host identifier");
@@ -419,7 +409,7 @@ struct Options {
     config: String,
     client: String,
     cluster: u128,
-    system: u16,
+    system: u128,
     state: String,
     log: String,
     aof_dir: String,
@@ -562,7 +552,7 @@ fn parse_options() -> Options {
     {
         eprintln!(
             "usage: lease-sequencer --name NAME --config PATH --client IPv4:PORT \
-         --state PATH --log PATH [--cluster U128] [--system U16] [--aof-dir PATH] [--aof-flush-ms N] \
+         --state PATH --log PATH [--cluster U128] [--system U128] [--aof-dir PATH] [--aof-flush-ms N] \
          [--aof-retention-mib N] [--telemetry-aof-dir PATH] \
          [--telemetry-rollover-mib N] [--leader-timeout-min-ms N] \
          [--leader-timeout-max-ms N] \
@@ -2710,8 +2700,8 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
         return true;
     };
     let Some(system) = value["system"]
-        .as_u64()
-        .and_then(|system| u16::try_from(system).ok())
+        .as_str()
+        .and_then(lunet_advisory_lock::parse_identity_text)
     else {
         client_reply(
             host,

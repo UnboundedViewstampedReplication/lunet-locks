@@ -9,6 +9,8 @@ const HEADER: usize = 20;
 const DISC: usize = 1;
 const NODE: usize = 16;
 const ERA: usize = 4;
+/// The host identifier's wire width: sixteen bytes, the widened `HostId`.
+const HOST: usize = 16;
 const SYSTEM_ENTRY: usize = SLOT + ERA + 1 + 1;
 const SLOT: usize = 8;
 
@@ -190,8 +192,8 @@ fn do_view_change_roundtrips_at_its_exact_length() {
         bytes.len(),
         // header 20 + disc 1 + retained 8 + accepted 8 + committed 8 +
         // suffix (4 count + 14 entry: 8 + 4 + 1 + 1 Double) + evidence 1
-        // + era proof (1 disc + 2 system + 16 identity + 4 position + 8 slot).
-        HEADER + DISC + SLOT + SLOT + SLOT + (4 + SYSTEM_ENTRY) + 1 + 1 + (2 + NODE + 4 + SLOT),
+        // + era proof (1 disc + 16 system + 16 identity + 4 position + 8 slot).
+        HEADER + DISC + SLOT + SLOT + SLOT + (4 + SYSTEM_ENTRY) + 1 + 1 + (HOST + NODE + 4 + SLOT),
         "the exact normative length (W3)"
     );
 }
@@ -223,9 +225,9 @@ fn start_view_roundtrips_at_its_exact_length() {
     assert_eq!(
         bytes.len(),
         // header 20 + disc 1 + suffix (4 count + 14 entry: 8 + 4 + 1 + 1
-        // Void) + accepted 8 + committed 8 + era proof (1 disc + 2 system +
+        // Void) + accepted 8 + committed 8 + era proof (1 disc + 16 system +
         // 16 identity + 4 position + 8 slot) and the era-proof discriminator.
-        HEADER + DISC + (4 + SYSTEM_ENTRY) + SLOT + SLOT + 1 + (2 + NODE + 4 + SLOT),
+        HEADER + DISC + (4 + SYSTEM_ENTRY) + SLOT + SLOT + 1 + (HOST + NODE + 4 + SLOT),
         "the exact normative length (W3)"
     );
 }
@@ -277,7 +279,7 @@ fn the_reincarnation_frame_carries_system_and_optional_old_identity() {
         let bytes = roundtrips(message);
         assert_eq!(
             bytes.len(),
-            HEADER + DISC + 2 + 1 + old.map_or(0, |_| NODE) + NODE + SLOT + SLOT,
+            HEADER + DISC + HOST + 1 + old.map_or(0, |_| NODE) + NODE + SLOT + SLOT,
             "the reincarnation frame carries the system and optional old identity"
         );
         let decoded = Message::unpack_from(&bytes).expect("the frame unpacks");

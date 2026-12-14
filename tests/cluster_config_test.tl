@@ -13,14 +13,14 @@ local function line(
     name: string,
     port: integer,
     genesis: boolean,
-    system: integer,
+    system: string,
     identity: string
 ): string
     return '{"id":'
         .. tostring(id)
-        .. ',"system":'
-        .. tostring(system)
-        .. ',"identity":'
+        .. ',"system":"'
+        .. system
+        .. '","identity":'
         .. string.format("%q", identity)
         .. ',"name":'
         .. string.format("%q", name)
@@ -38,10 +38,15 @@ tested.test(
 # comment lines and blank lines are ignored
 
 ]]
-            .. line(65537, "n1", 7001, true, 1, MAX_IDENTITY)
+            .. line(65537, "n1", 7001, true, "1", MAX_IDENTITY)
             .. "\n"
             .. line(
-                458753, "n2", 7002, true, 2, "340282366920938463463374607431768211454"
+                458753,
+                "n2",
+                7002,
+                true,
+                "170141183460469231731687303715884105728",
+                "340282366920938463463374607431768211454"
             )
         local nodes = cluster_config.parse_jsonl(text)
         local roundtrip = cluster_config.parse_jsonl(cluster_config.encode_jsonl(nodes))
@@ -51,7 +56,7 @@ tested.test(
                 should = "parse every field and round-trip losslessly",
                 expected = "65537:1:"
                     .. MAX_IDENTITY
-                    .. ":n1:7001:true|458753:2:340282366920938463463374607431768211454:n2:7002:true",
+                    .. ":n1:7001:true|458753:170141183460469231731687303715884105728:340282366920938463463374607431768211454:n2:7002:true",
                 actual = tostring(roundtrip[1].id)
                     .. ":"
                     .. tostring(roundtrip[1].system)
@@ -84,9 +89,9 @@ tested.test(
     "cluster_config preserves line order: the genesis lines are the explicit succession",
     function()
         local nodes = cluster_config.parse_jsonl(
-            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+            '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":"3","identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
         )
         tested.assert(
             {
@@ -109,8 +114,8 @@ tested.test(
         local duplicate_id = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                        .. '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                    '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                        .. '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
                 )
                 return true
             end
@@ -118,8 +123,8 @@ tested.test(
         local duplicate_name = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                        .. '{"id":131073,"system":2,"identity":"170141183460469231731687303715884105728","name":"n1","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                    '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                        .. '{"id":131073,"system":"2","identity":"170141183460469231731687303715884105728","name":"n1","host":"127.0.0.1","port":7002,"genesis":true}\n'
                 )
                 return true
             end
@@ -127,7 +132,7 @@ tested.test(
         local bad_host = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"localhost","port":7001,"genesis":true}\n'
+                    '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"localhost","port":7001,"genesis":true}\n'
                 )
                 return true
             end
@@ -151,14 +156,17 @@ tested.test(
     function()
         local invalid: {boolean} = {}
         local cases: {string} = {
-            line(0, "n1", 7001, true, 1, "1"),
-            line(1, "n1", 7001, true, 0, "1"),
-            line(1, "n1", 7001, true, 65536, "1"),
-            line(1, "n1", 7001, true, 1, "0"),
-            line(1, "n1", 7001, true, 1, "01"),
-            line(1, "n1", 7001, true, 1, "340282366920938463463374607431768211456"),
-            line(1, "n1", 7001, true, 1, "1.5"),
-            line(1, "n1", 7001, true, 1, "not-a-number"),
+            line(0, "n1", 7001, true, "1", "1"),
+            line(1, "n1", 7001, true, "0", "1"),
+            line(1, "n1", 7001, true, "01", "1"),
+            line(1, "n1", 7001, true, "340282366920938463463374607431768211456", "1"),
+            line(1, "n1", 7001, true, "1.5", "1"),
+            line(1, "n1", 7001, true, "not-a-number", "1"),
+            line(1, "n1", 7001, true, "1", "0"),
+            line(1, "n1", 7001, true, "1", "01"),
+            line(1, "n1", 7001, true, "1", "340282366920938463463374607431768211456"),
+            line(1, "n1", 7001, true, "1", "1.5"),
+            line(1, "n1", 7001, true, "1", "not-a-number"),
         }
         for _, text in ipairs(cases) do
             invalid[#invalid + 1] = fails(
@@ -168,18 +176,18 @@ tested.test(
         local duplicate_identity = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    line(1, "n1", 7001, true, 1, MAX_IDENTITY)
+                    line(1, "n1", 7001, true, "1", MAX_IDENTITY)
                         .. "\n"
-                        .. line(2, "n2", 7002, true, 2, MAX_IDENTITY)
+                        .. line(2, "n2", 7002, true, "2", MAX_IDENTITY)
                 )
                 return true
             end
         )
         local max_transport = cluster_config.parse_jsonl(
-            line(4294967295, "n1", 7001, true, 65535, MAX_IDENTITY)
+            line(4294967295, "n1", 7001, true, "65535", MAX_IDENTITY)
         )
         local min_identity = cluster_config.parse_jsonl(
-            line(1, "n1", 7001, true, 1, "1")
+            line(1, "n1", 7001, true, "1", "1")
         )
         tested.assert(
             {
@@ -213,7 +221,7 @@ tested.test(
         local missing = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001}\n'
+                    '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001}\n'
                 )
                 return true
             end
@@ -221,7 +229,7 @@ tested.test(
         local bad_value = fails(
             function(): boolean
                 cluster_config.parse_jsonl(
-                    '{"id":65537,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":"yes"}\n'
+                    '{"id":65537,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":"yes"}\n'
                 )
                 return true
             end
@@ -241,10 +249,10 @@ tested.test(
     "genesis_members returns the founding membership in line order and requires a quorum of them",
     function()
         local nodes = cluster_config.parse_jsonl(
-            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":"3","identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":"4","identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         local genesis = cluster_config.genesis_members(nodes)
         tested.assert(
@@ -263,8 +271,8 @@ tested.test(
                             function(): boolean
                                 cluster_config.genesis_members(
                                     cluster_config.parse_jsonl(
-                                        '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                                            .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":false}\n'
+                                        '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                                            .. '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":false}\n'
                                     )
                                 )
                                 return true
@@ -280,21 +288,21 @@ tested.test(
     "the descriptor superset relation holds for appended joining members and fails otherwise",
     function()
         local incumbents = cluster_config.parse_jsonl(
-            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+            '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":"3","identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
         )
         local grown = cluster_config.parse_jsonl(
-            '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":13107201,"system":"3","identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":"4","identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         local reordered = cluster_config.parse_jsonl(
-            '{"id":6553601,"system":2,"identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
-                .. '{"id":19660801,"system":1,"identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
-                .. '{"id":13107201,"system":3,"identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
-                .. '{"id":26214401,"system":4,"identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
+            '{"id":6553601,"system":"2","identity":"340282366920938463463374607431768211454","name":"n2","host":"127.0.0.1","port":7002,"genesis":true}\n'
+                .. '{"id":19660801,"system":"1","identity":"340282366920938463463374607431768211455","name":"n1","host":"127.0.0.1","port":7001,"genesis":true}\n'
+                .. '{"id":13107201,"system":"3","identity":"170141183460469231731687303715884105728","name":"n3","host":"127.0.0.1","port":7003,"genesis":true}\n'
+                .. '{"id":26214401,"system":"4","identity":"340282366920938463463374607431768211452","name":"n4","host":"127.0.0.1","port":7004,"genesis":false}\n'
         )
         tested.assert(
             {
@@ -324,7 +332,7 @@ tested.test(
                         "n" .. tostring(index),
                         7000 + index,
                         genesis,
-                        index,
+                        tostring(index),
                         tostring(index)
                     )
                 )

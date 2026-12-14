@@ -192,7 +192,7 @@ fn explicit_ts(line: &str) -> Option<u64> {
 /// node booted under — the same identifier the marker store wrote).
 /// The latest boot's record wins. `None` when no boot record carries it;
 /// the caller refuses to classify rather than guessing.
-fn provisioned_system(content: &str) -> Option<u16> {
+fn provisioned_system(content: &str) -> Option<u128> {
     content
         .lines()
         .rev()
@@ -201,7 +201,7 @@ fn provisioned_system(content: &str) -> Option<u16> {
             line.split("\"system\":")
                 .nth(1)
                 .and_then(|rest| rest.split([',', '}']).next())
-                .and_then(|digits| digits.trim().parse::<u16>().ok())
+                .and_then(|digits| digits.trim().trim_matches('"').parse::<u128>().ok())
         })
 }
 
@@ -484,7 +484,7 @@ fn check_node(token: &str, evidence: &NodeEvidence, root: &Path) -> Vec<String> 
     // identifier the node's own boot log recorded (`node-provisioned`'s
     // `system` field — the descriptor row it booted under). The check
     // classifies with it or refuses; the value is never guessed.
-    let mut system: Option<u16> = None;
+    let mut system: Option<u128> = None;
     for log in &logs {
         let content = match fs::read_to_string(log) {
             Ok(content) => content,

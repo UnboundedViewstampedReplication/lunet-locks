@@ -5,7 +5,8 @@
 --
 -- Contract:
 -- - `id` is the host transport/address id, never a protocol identity.
---   `system` is the non-zero u16 host identifier checked against the
+--   `system` is the non-zero u128 host identifier (a decimal string,
+--   the same text grammar as the identity) checked against the
 --   marker on every boot. `identity` is the non-zero 128-bit genesis
 --   identity in canonical decimal-string form; Lua numbers cannot hold
 --   u128. Dirty boots mint an opaque replacement identity known only
@@ -33,7 +34,7 @@
 
 local record ClusterNode
     id: integer
-    system: integer
+    system: string
     identity: string
     name: string
     host: string
@@ -152,9 +153,9 @@ end
 -- typed schema keeps this module dependency-free and trivially auditable.
 local function encode_line(node: ClusterNode): string
     return string.format(
-        '{"id":%d,"system":%d,"identity":%s,"name":%s,"host":%s,"port":%d,"genesis":%s}',
+        '{"id":%d,"system":%s,"identity":%s,"name":%s,"host":%s,"port":%d,"genesis":%s}',
         node.id,
-        node.system,
+        string.format("%q", node.system),
         string.format("%q", node.identity),
         string.format("%q", node.name),
         string.format("%q", node.host),
@@ -165,8 +166,8 @@ end
 
 local function parse_line(line: string, line_no: integer): ClusterNode
     local id_text = line:match('"id"%s*:%s*(%d+)')
-    local system_text = line:match('"system"%s*:%s*(%d+)')
-    local identity_text = line:match('"identity"%s*:%s*"([^"]*)"')
+    local system_text = line:match('"system"%s*:%s*"([0-9]+)"')
+    local identity_field = line:match('"identity"%s*:%s*"([^"]*)"')
     local name_text = line:match('"name"%s*:%s*"([^"]*)"')
     local host_text = line:match('"host"%s*:%s*"([^"]*)"')
     local port_text = line:match('"port"%s*:%s*(%d+)')
@@ -174,32 +175,34 @@ local function parse_line(line: string, line_no: integer): ClusterNode
     assert(
         id_text ~= nil
             and system_text ~= nil
-            and identity_text ~= nil
+            and identity_field ~= nil
             and name_text ~= nil
             and host_text ~= nil
             and port_text ~= nil
             and genesis_text ~= nil,
         "cluster_config: line "
             .. tostring(line_no)
-            .. ' must be {"id":N,"system":N,"identity":"N","name":"...","host":"...","port":N,"genesis":bool}'
+            .. ' must be {"id":N,"system":"N","identity":"N","name":"...","host":"...","port":N,"genesis":bool}'
     )
     assert(
         genesis_text == "true" or genesis_text == "false",
         "cluster_config: line " .. tostring(line_no) .. " genesis must be true or false"
     )
     local id = tonumber(id_text) as integer
-    local system = tonumber(system_text) as integer
+    local system = system_text
     local port = tonumber(port_text) as integer
     assert(
         id >= 1 and id <= 4294967295,
         "cluster_config: line " .. tostring(line_no) .. " id must be a non-zero u32"
     )
     assert(
-        system >= 1 and system <= 65535,
-        "cluster_config: line " .. tostring(line_no) .. " system must be 1..65535"
+        identity_valid(system_text),
+        "cluster_config: line "
+            .. tostring(line_no)
+            .. " system must be a non-zero u128 decimal string"
     )
     assert(
-        identity_valid(identity_text),
+        identity_valid(identity_field),
         "cluster_config: line "
             .. tostring(line_no)
             .. " identity must be a non-zero u128 decimal string"
@@ -219,7 +222,7 @@ local function parse_line(line: string, line_no: integer): ClusterNode
     return {
         id = id,
         system = system,
-        identity = identity_text,
+        identity = identity_field,
         name = name_text,
         host = host_text,
         port = port,
@@ -233,7 +236,7 @@ end
 local function parse_jsonl(text: string): {ClusterNode}
     local nodes: {ClusterNode} = {}
     local seen_ids: {integer: boolean} = {}
-    local seen_systems: {integer: boolean} = {}
+    local seen_systems: {string: boolean} = {}
     local seen_names: {string: boolean} = {}
     local seen_identities: {string: boolean} = {}
     local line_no = 0

@@ -5,7 +5,7 @@ end
 
 local record Member
     id: integer
-    system: integer
+    system: string
     identity: string
     name: string
     endpoint: Endpoint
@@ -246,7 +246,7 @@ local function membership_bytes(ordered: {Member}): string
     local encoded = MEMBERSHIP_DOMAIN .. tostring(#ordered) .. ":"
     for _, current in ipairs(ordered) do
         encoded = append_field(encoded, tostring(current.id))
-        encoded = append_field(encoded, tostring(current.system))
+        encoded = append_field(encoded, current.system)
         encoded = append_field(encoded, current.identity)
         encoded = append_field(encoded, current.name)
         encoded = append_field(encoded, current.endpoint.host)

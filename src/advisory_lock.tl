@@ -37,10 +37,15 @@ ffi.cdef(
     void lunet_lock_node_free(void* node);
     int32_t lunet_lock_node_request(void* node, size_t json_len, const uint8_t* json);
     int32_t lunet_lock_node_bind_member(
-        void* node, uint32_t transport, uint16_t system, const uint8_t* identity);
+        void* node, uint32_t transport,
+        uint32_t system_w0, uint32_t system_w1,
+        uint32_t system_w2, uint32_t system_w3,
+        const uint8_t* identity);
     int32_t lunet_lock_node_unbind_member(void* node, uint32_t transport);
     int32_t lunet_lock_node_reconfigure(
-        void* node, uint32_t op, uint32_t transport, uint16_t system,
+        void* node, uint32_t op, uint32_t transport,
+        uint32_t system_w0, uint32_t system_w1,
+        uint32_t system_w2, uint32_t system_w3,
         const uint8_t* identity, uint32_t position);
     int32_t lunet_lock_node_receive(
         void* node, uint32_t transport, size_t len, const uint8_t* data);
@@ -88,17 +93,18 @@ local POSITION_APPEND = 4294967295
 -- byte-wise decimal-to-binary conversion is exact over the full u128
 -- range (Lua numbers are doubles, so no whole-number arithmetic rides
 -- this path).
-local function cluster_words(text: string): {integer}
+local function decimal_words(text: string, what: string): {integer}
     assert(
         text:match("^[0-9]+$") ~= nil,
-        "advisory_lock: cluster must be a non-negative decimal integer"
+        "advisory_lock: " .. what .. " must be a non-negative decimal integer"
     )
     local digits = text:gsub("^0+", "")
     if digits == "" then
         digits = "0"
     end
     assert(
-        cluster_config.u128_digits_valid(digits), "advisory_lock: cluster exceeds u128"
+        cluster_config.u128_digits_valid(digits),
+        "advisory_lock: " .. what .. " exceeds u128"
     )
     if digits == "0" then
         return {0, 0, 0, 0}
@@ -112,6 +118,17 @@ local function cluster_words(text: string): {integer}
         ) * 65536 + bytes:byte(base + 3) * 256 + bytes:byte(base + 4)
     end
     return words
+end
+
+-- The cluster coordinate's four C-ABI words.
+local function cluster_words(text: string): {integer}
+    return decimal_words(text, "cluster")
+end
+
+-- The system coordinate's four C-ABI words: the full-width host
+-- identifier crosses the C ABI exactly as the cluster does.
+local function system_words(text: string): {integer}
+    return decimal_words(text, "system")
 end
 
 local errors: {integer: string} = {
@@ -162,10 +179,12 @@ local record Native
     ): number
     lunet_lock_node_free: function(any)
     lunet_lock_node_request: function(any, integer, any): number
-    lunet_lock_node_bind_member: function(any, integer, integer, any): number
+    lunet_lock_node_bind_member: function(
+        any, integer, integer, integer, integer, integer, any
+    ): number
     lunet_lock_node_unbind_member: function(any, integer): number
     lunet_lock_node_reconfigure: function(
-        any, integer, integer, integer, any, integer
+        any, integer, integer, integer, integer, integer, integer, any, integer
     ): number
     lunet_lock_node_receive: function(any, integer, integer, any): number
     lunet_lock_node_idle: function(any): number
@@ -233,9 +252,9 @@ local record advisory_lock
         _state_status: {any}
 
         request: function(Node, string): boolean, string
-        bind_member: function(Node, integer, integer, string): boolean
+        bind_member: function(Node, integer, string, string): boolean
         unbind_member: function(Node, integer): boolean
-        reconfigure: function(Node, string, integer, integer, string): boolean, string
+        reconfigure: function(Node, string, integer, string, string): boolean, string
         receive: function(Node, integer, string): boolean
         idle: function(Node): boolean
         leader_timeout: function(Node): boolean
@@ -338,20 +357,23 @@ end
 -- Bind a live member's addressing coordinate before any protocol drive.
 -- This host-only operation records the opaque identity and emits nothing;
 -- every peer does it from the decoded admin JOIN broadcast.
-function Node:bind_member(id: integer, system: integer, identity: string): boolean
+function Node:bind_member(id: integer, system: string, identity: string): boolean
     assert(
         id >= 1 and id <= 4294967295 and id == math.floor(id),
         "advisory_lock: bind id must be a non-zero u32 transport id"
     )
     assert(
-        system >= 1 and system <= 65535 and system == math.floor(system),
-        "advisory_lock: bind system must be 1..65535"
+        cluster_config.identity_valid(system),
+        "advisory_lock: bind system must be a non-zero u128 decimal string"
     )
+    local words = system_words(system)
     local bytes = cluster_config.identity_bytes(identity)
     return check(
         (
             tonumber(
-                native.lunet_lock_node_bind_member(self._handle, id, system, bytes)
+                native.lunet_lock_node_bind_member(
+                    self._handle, id, words[1], words[2], words[3], words[4], bytes
+                )
             ) or -127
         ) as integer
     )
@@ -382,7 +404,7 @@ end
 -- returns the non-raising "not_leader" so the caller re-forwards to the
 -- named primary, exactly as for lock requests).
 function Node:reconfigure(
-    action: string, id: integer, system: integer, identity: string
+    action: string, id: integer, system: string, identity: string
 ): boolean, string
     local op: integer
     if action == "join" then
@@ -401,9 +423,10 @@ function Node:reconfigure(
         "advisory_lock: reconfigure id must be a non-zero u32 transport id"
     )
     assert(
-        system >= 1 and system <= 65535 and system == math.floor(system),
-        "advisory_lock: reconfigure system must be 1..65535"
+        cluster_config.identity_valid(system),
+        "advisory_lock: reconfigure system must be a non-zero u128 decimal string"
     )
+    local words = system_words(system)
     local bytes: any = nil
     if action == "join" then
         bytes = cluster_config.identity_bytes(identity)
@@ -411,7 +434,15 @@ function Node:reconfigure(
     local rc = (
         tonumber(
             native.lunet_lock_node_reconfigure(
-                self._handle, op, id, system, bytes, POSITION_APPEND
+                self._handle,
+                op,
+                id,
+                words[1],
+                words[2],
+                words[3],
+                words[4],
+                bytes,
+                POSITION_APPEND
             )
         ) or -127
     ) as integer

@@ -1,0 +1,1 @@
+The citable call-tree dump of the `lunet-advisory-lock` crate. Regenerate with `cargo-callgraph --manifest-path ext/advisory_lock/Cargo.toml --json .tmp/callgraph.json --dot docs/callgraph/callgraph.dot` from the repo root; the JSON bulk stays regenerable in `.tmp/`.
