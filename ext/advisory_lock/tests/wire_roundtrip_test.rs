@@ -1,5 +1,5 @@
 use vrr::configuration::SystemOperation;
-use vrr::ids::{Ballot, Era, NodeId, OperationId, Slot, SystemId, View};
+use vrr::ids::{Ballot, Era, HostId, NodeId, OperationId, Slot, View};
 use vrr::invariant::header_slot_role;
 use vrr::journal::{LogEntry, Payload};
 use vrr::message::{Body, Message};
@@ -178,7 +178,7 @@ fn do_view_change_roundtrips_at_its_exact_length() {
             era_proof: vrr::message::EraProof {
                 op: SystemOperation::Join {
                     node: NodeId::new(0x0002_0001),
-                    system: SystemId::new(2).expect("system two"),
+                    system: HostId::new(2).expect("system two"),
                     position: 4,
                 },
                 committed_at: Slot(2),
@@ -212,7 +212,7 @@ fn start_view_roundtrips_at_its_exact_length() {
             era_proof: vrr::message::EraProof {
                 op: SystemOperation::Join {
                     node: NodeId::new(0x0002_0001),
-                    system: SystemId::new(2).expect("system two"),
+                    system: HostId::new(2).expect("system two"),
                     position: 4,
                 },
                 committed_at: Slot(2),
@@ -267,7 +267,7 @@ fn the_reincarnation_frame_carries_system_and_optional_old_identity() {
                 slot: Slot::NONE,
             },
             body: Body::Reincarnation {
-                system: SystemId::new(7).expect("system seven"),
+                system: HostId::new(7).expect("system seven"),
                 old,
                 new,
                 committed: Slot::NONE,
@@ -291,7 +291,7 @@ fn the_reincarnation_frame_carries_system_and_optional_old_identity() {
         else {
             panic!("the body survives as a Reincarnation");
         };
-        assert_eq!(system, SystemId::new(7).expect("system seven"));
+        assert_eq!(system, HostId::new(7).expect("system seven"));
         assert_eq!(decoded_old, old);
         assert_eq!(decoded_new, new);
         assert_eq!(committed, Slot::NONE);

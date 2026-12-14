@@ -4,7 +4,7 @@
 live, reconfigurable membership. Lunet and Teal provide the TCP/UDP process;
 a small Rust adapter owns lock execution and delegates replication to
 [uvr-core](https://github.com/lua-lunet/uvr-core), consumed as a git
-dependency at rev `142ea59561fbfb4301194d2ef0f72312c6de41c8`.
+dependency at rev `62585698354724ea4ea598434333e05c7bd9e680`.
 
 ## Service topology
 

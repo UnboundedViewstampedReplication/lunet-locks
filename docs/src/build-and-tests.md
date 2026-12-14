@@ -172,7 +172,7 @@ does not take over within five seconds. Logs and node process state are kept in
 then invokes a conventional multi-stage `docker build`. The prepared context
 carries the vendored dependency sources — `cargo vendor` fetches the
 `uvr-core` source at its pinned rev
-`142ea59561fbfb4301194d2ef0f72312c6de41c8` into the vendor directory — and the
+`62585698354724ea4ea598434333e05c7bd9e680` into the vendor directory — and the
 `ext/tbio-core` subcrate source, so the image build fetches
 no dependency sources over the network and uses neither BuildKit
 features nor source/bind mounts; the image installs the pinned Zig
