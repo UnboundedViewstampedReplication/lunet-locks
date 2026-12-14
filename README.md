@@ -9,13 +9,13 @@ mandatory locking. A small Rust adapter drives the core and owns the lock
 state machine; the service process is LuaJIT and libuv (Lunet). Protocol
 state lives in quorum memory under `Stability::Volatile`; the only bytes a
 replica persists locally are its lifecycle marker — the quorum-of-copies
-superblock carrying the cluster number, the system identifier, the opaque
+superblock carrying the cluster number, the host identifier, the opaque
 128-bit identity, and the lifecycle state — plus, on a clean stop, the view
 record and the lock table's flush.
 
 Membership comes from a JSONL deployment descriptor: a sparse,
 admin-assigned set of integer transport ids that are never recycled,
-each line carrying its non-zero system identifier and the genesis
+each line carrying its non-zero host identifier and the genesis
 life's 128-bit identity, with the
 descriptor's genesis lines, in line order, as the founding membership and
 the genesis succession sequence. Membership changes are live operations:

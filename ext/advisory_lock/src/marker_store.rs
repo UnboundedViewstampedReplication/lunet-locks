@@ -1,5 +1,5 @@
 //! The lifecycle store over the marker record: four tear-proof copies
-//! carrying the host's cluster number, system identifier and opaque
+//! carrying the host's cluster number, host identifier and opaque
 //! 128-bit identity. Boot only reads. The clean-stop path alone commits
 //! the stopping and flushed rounds, with the sink drain between them.
 //!
@@ -40,7 +40,7 @@ impl MarkerConfig {
         self.cluster
     }
 
-    pub(crate) const fn system_identifier(self) -> u16 {
+    pub(crate) const fn host_identifier(self) -> u16 {
         self.system
     }
 }
@@ -402,7 +402,7 @@ fn read_copies_disk(
     #[cfg(not(target_os = "windows"))]
     let copies = read_copies_disk_zig(
         &superblock_path(state),
-        marker::MarkerConfig::new(config.cluster_number(), config.system_identifier()),
+        marker::MarkerConfig::new(config.cluster_number(), config.host_identifier()),
     );
     #[cfg(target_os = "windows")]
     let copies = read_copies_disk_windows(state, config);
@@ -474,7 +474,7 @@ fn read_copies_disk_zig(
 fn commit_disk(state: &Path, config: MarkerConfig, copy: CopyState) -> io::Result<()> {
     #[cfg(not(target_os = "windows"))]
     {
-        let config = marker::MarkerConfig::new(config.cluster_number(), config.system_identifier());
+        let config = marker::MarkerConfig::new(config.cluster_number(), config.host_identifier());
         commit_disk_zig(state, config, copy)
     }
     #[cfg(target_os = "windows")]
@@ -584,7 +584,7 @@ fn encode_windows_marker(config: MarkerConfig, identity: [u8; 16], marker: Marke
     let mut bytes = [0u8; 43];
     bytes[0..4].copy_from_slice(b"LWM2");
     bytes[4..20].copy_from_slice(&config.cluster_number().to_be_bytes());
-    bytes[20..22].copy_from_slice(&config.system_identifier().to_be_bytes());
+    bytes[20..22].copy_from_slice(&config.host_identifier().to_be_bytes());
     bytes[22..38].copy_from_slice(&identity);
     bytes[38] = WindowsMarkerState::from(marker).code();
     let checksum = crc32_ieee(&bytes[..39]);
@@ -616,7 +616,7 @@ fn decode_windows_marker(bytes: &[u8], config: MarkerConfig) -> io::Result<(Node
     }
     let cluster = u128::from_be_bytes(bytes[4..20].try_into().map_err(|_| invalid())?);
     let system = u16::from_be_bytes(bytes[20..22].try_into().map_err(|_| invalid())?);
-    if cluster != config.cluster_number() || system != config.system_identifier() {
+    if cluster != config.cluster_number() || system != config.host_identifier() {
         return Err(invalid());
     }
     let mut identity = [0u8; 16];

@@ -235,7 +235,7 @@ sees real files). It cross-checks the logs against the markers:
 - every `drained and flushed` stop record in a node's logs demands a
   final marker showing flushed (or stopped) at that node's identity:
   the superblock quorum classification is checked against the
-  configured cluster number and system identifier, and the identity
+  configured cluster number and host identifier, and the identity
   bytes stay opaque. A log claiming a clean flush whose
   marker does not show it is INCONSISTENCY, reported with the log file
   and line, the record's timestamp, and the copy states (the marker's

@@ -632,7 +632,7 @@ tested.test(
         local dir = scratch_dir("phase-a-refusal")
         local coords = coordinates(CLUSTER_ALL_ONES, SYSTEM_DEAD_BEEF)
         native.uvr_format(dir, "refusal.tbio", coords, identity(INCARNATION_ALL_ONES))
-        -- The system id off by exactly one bit: the low bit of the high
+        -- The host id off by exactly one bit: the low bit of the high
         -- word flipped (0x...DEADBEEF -> 0x...DEADBEEE).
         local wrong = coordinates(
             CLUSTER_ALL_ONES, "0xdeadbeefdeadbeefdeadbeefdeadbeee"
@@ -640,7 +640,7 @@ tested.test(
         local refused = native.uvr_open(dir, "refusal.tbio", wrong)
         tested.assert(
             {
-                given = "an open of the formatted store with the same cluster but the u128 system id off by one bit in its high word",
+                given = "an open of the formatted store with the same cluster but the u128 host id off by one bit in its high word",
                 should = "the refusal crosses the FFI: open rc -1, nothing rewritten",
                 expected = "-1",
                 actual = tostring(refused),

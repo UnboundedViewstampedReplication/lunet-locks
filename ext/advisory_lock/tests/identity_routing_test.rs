@@ -1,5 +1,5 @@
 //! A dirty restart routes protocol traffic by the replacement identity
-//! committed under the same system identifier, not by the descriptor's
+//! committed under the same host identifier, not by the descriptor's
 //! genesis identity.
 
 use std::collections::HashMap;

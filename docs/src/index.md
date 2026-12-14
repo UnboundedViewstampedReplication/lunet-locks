@@ -26,7 +26,7 @@ environment is never adopted. The descriptor is one JSON object per line,
 replica's transport/address id: admin-assigned, sparse, and never
 recycled — a stable u32 that names the addressing row, never the
 protocol identity. The non-zero `system` is the
-sysadmin-assigned system identifier checked against the marker on every
+sysadmin-assigned host identifier checked against the marker on every
 boot; the `identity` is the genesis life's non-zero 128-bit protocol
 identity as a decimal string, carried identically by every replica's
 descriptor. The

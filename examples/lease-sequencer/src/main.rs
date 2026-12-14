@@ -252,11 +252,11 @@ fn init_tracing(log_path: &str) -> WorkerGuard {
 
 fn parse_system(value: &str, source: &str) -> u16 {
     let system = value.parse::<u16>().unwrap_or_else(|_| {
-        eprintln!("lease-sequencer: {source} system identifier must be a nonzero u16");
+        eprintln!("lease-sequencer: {source} host identifier must be a nonzero u16");
         exit(2);
     });
     if system == 0 {
-        eprintln!("lease-sequencer: {source} system identifier must be nonzero");
+        eprintln!("lease-sequencer: {source} host identifier must be nonzero");
         exit(2);
     }
     system
@@ -292,14 +292,14 @@ fn parse_config(path: &str) -> Vec<ClusterNode> {
                     .as_u64()
                     .and_then(|system| u16::try_from(system).ok())
                 else {
-                    eprintln!("lease-sequencer: descriptor line without a valid system identifier");
+                    eprintln!("lease-sequencer: descriptor line without a valid host identifier");
                     exit(2);
                 };
                 parse_system(&system.to_string(), "descriptor")
             }
             serde_json::Value::String(system) => parse_system(system, "descriptor"),
             _ => {
-                eprintln!("lease-sequencer: descriptor line without a system identifier");
+                eprintln!("lease-sequencer: descriptor line without a host identifier");
                 exit(2);
             }
         };
@@ -2695,7 +2695,7 @@ fn handle_client_line(host: &mut Host, index: usize, line: &str, now: u64, rng: 
     };
     let id = id as u32;
     // The reconfigure's member is the opaque 128-bit identity and the
-    // sysadmin's system identifier, both named by the caller's line —
+    // sysadmin's host identifier, both named by the caller's line —
     // never guessed from the transport id.
     let Some(identity) = value["identity"]
         .as_str()
