@@ -2,7 +2,6 @@
 
 use std::ffi::c_void;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -595,6 +594,7 @@ fn the_recency_law_rides_the_composed_default_store_pair() {
         .modified()
         .expect("the record names its write time");
     let mut ticked = false;
+    let mut killed_write = None;
     for _ in 0..40 {
         rig[0].state_tick();
         let wal_time = fs::metadata(&wal)
@@ -603,6 +603,7 @@ fn the_recency_law_rides_the_composed_default_store_pair() {
             .expect("the artefact names its write time");
         if wal_time > record_time {
             ticked = true;
+            killed_write = Some(wal_time);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -611,13 +612,15 @@ fn the_recency_law_rides_the_composed_default_store_pair() {
         ticked,
         "the killed life's steady ticks wrote the WAL strictly past the record"
     );
+    let killed_write = killed_write.expect("the loop named the killed life's write");
 
     // The kill: no stop, no marker round — the record still carries
     // the clean stop's flushed verdict while the artefact names the
-    // later life. The inode names the artefact the next boot must
-    // forget.
-    let killed_inode = fs::metadata(&wal).expect("the artefact exists").ino();
+    // later life. One full second: coarse-mtime filesystems round to
+    // the second, and the crashed boot's re-laid-out artefact must land
+    // strictly after the killed life's last tick.
     drop(rig);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
 
     // Life three: the record alone still says clean; the recency law
     // demotes it — the boot classifies crashed, forgets the artefact,
@@ -653,15 +656,20 @@ fn the_recency_law_rides_the_composed_default_store_pair() {
         "the recorded identity died with the killed life: the boot minted fresh"
     );
 
-    // The forget, pinned on the file: the crashed boot deleted and
-    // re-laid-out the artefact (a new inode) carrying nothing of the
-    // killed life's table.
-    assert_ne!(
-        fs::metadata(&wal)
-            .expect("the re-laid-out artefact exists")
-            .ino(),
-        killed_inode,
-        "the unvouched artefact is forgotten, never read"
+    // The forget, pinned on the file's own clock: the crashed boot
+    // deleted the artefact and re-laid-out a fresh one, so the file's
+    // write time post-dates the killed life's last tick. A skipped
+    // forget leaves the artefact carrying the killed life's write time
+    // and fails here. (The inode is no witness: a delete-and-recreate
+    // may legally reuse the freed inode number, and Linux allocators
+    // do.)
+    let relaid = fs::metadata(&wal)
+        .expect("the re-laid-out artefact exists")
+        .modified()
+        .expect("the re-laid-out artefact names its write time");
+    assert!(
+        relaid > killed_write,
+        "the crashed boot deleted and re-laid-out the unvouched artefact"
     );
     let forgotten = {
         let store = WalSnapshotStore::new(&wal).expect("the re-laid-out artefact reopens");
