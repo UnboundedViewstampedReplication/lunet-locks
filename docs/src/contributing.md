@@ -45,7 +45,7 @@ The replication core is the `uvr-core` git dependency (rev
 `503a7271b1e0159f94d7cf0611eee8c21532a13d`). A
 serious correctness, safety, or replication bug found in that crate is a
 stop-and-report issue: file the issue against
-[lua-lunet/uvr-core](https://github.com/lua-lunet/uvr-core) and surface
+[UnboundedViewstampedReplication/uvr-core](https://github.com/UnboundedViewstampedReplication/uvr-core) and surface
 it to the coordinator before changing the adapter or re-pinning the
 dependency; bugs in dependencies or derived code are reported to this
 project first, then upstreamed to both communities (see the repo root's

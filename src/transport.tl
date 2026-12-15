@@ -120,12 +120,13 @@ end
 local REINCARNATION_TAG = 13
 
 -- The core's exact frame: a 20-byte big-endian (tag, era, view, slot)
--- header, a 1-byte body discriminant (= tag), a u16 system, a one-byte
--- present flag (0 = no old identity, 1 = present), an optional
--- sixteen-byte opaque identity, a sixteen-byte new identity, and u64
--- committed/prepared slots. Transport ids never appear. The lengths are
--- pinned by the core's own round-trip test: 56 bytes without the old
--- identity, 72 with it.
+-- header, a 1-byte body discriminant (= tag), a sixteen-byte
+-- big-endian system seat, a one-byte present flag (0 = no old
+-- identity, 1 = present), an optional sixteen-byte opaque old
+-- identity, a sixteen-byte new identity, and two u64 slots (committed,
+-- prepared). Transport ids never appear. The lengths are pinned by the
+-- core's own round-trip test: 70 bytes without the old identity, 86
+-- with it.
 local REINCARNATION_BYTES = 70
 local REINCARNATION_WITH_OLD_BYTES = 86
 
@@ -137,9 +138,9 @@ end
 -- The `{system, old}` fields inside a `Reincarnate` announcement. The
 -- system keys reincarnation; `old` is opaque and has no transport id to
 -- remap. Source attribution stays with the descriptor's endpoint row.
--- The body's system seat is the widened wire's sixteen big-endian bytes
--- (header 20, body discriminant 1, system 16): the offsets and the two
--- total lengths follow the packed Reincarnation the pinned core emits.
+-- The body's system seat is sixteen big-endian bytes (header 20, body
+-- discriminant 1, system 16): the offsets and the two total lengths
+-- follow the packed Reincarnation the pinned core emits.
 local function reincarnation(payload: string): (boolean, string, string)
     if #payload ~= REINCARNATION_BYTES and #payload ~= REINCARNATION_WITH_OLD_BYTES then
         return false, "", ""

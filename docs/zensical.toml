@@ -7,6 +7,7 @@ site_author = "Simon Massey"
 nav = [
   { "Overview" = "index.md" },
   { "Architecture" = "architecture.md" },
+  { "The demonstration" = "demonstration.md" },
   { "The contract seam" = "contract-seam.md" },
   { "Membership snapshots" = "membership-snapshots.md" },
   { "Event journal" = "event-journal.md" },

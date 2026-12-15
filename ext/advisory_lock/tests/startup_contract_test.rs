@@ -122,6 +122,11 @@ struct CountingStore {
     inner: FileStateStore,
     flushes: Arc<Mutex<usize>>,
     forgets: Arc<Mutex<usize>>,
+    /// The order tape this store's flush lands on, when the test wires
+    /// one: the flush's POSITION between the stop's rounds is part of
+    /// the contract, so the flush rides the same tape the fence's
+    /// rounds do.
+    tape: Option<Arc<Mutex<Vec<&'static str>>>>,
 }
 
 impl CountingStore {
@@ -130,7 +135,14 @@ impl CountingStore {
             inner: FileStateStore::new(state),
             flushes: Arc::new(Mutex::new(0)),
             forgets: Arc::new(Mutex::new(0)),
+            tape: None,
         }
+    }
+
+    /// Wire this store's flush onto an order tape.
+    fn taped(mut self, tape: Arc<Mutex<Vec<&'static str>>>) -> Self {
+        self.tape = Some(tape);
+        self
     }
 
     fn flushes(&self) -> usize {
@@ -161,6 +173,7 @@ impl Clone for CountingStore {
             ),
             flushes: Arc::clone(&self.flushes),
             forgets: Arc::clone(&self.forgets),
+            tape: self.tape.clone(),
         }
     }
 }
@@ -168,6 +181,9 @@ impl Clone for CountingStore {
 impl StateStore for CountingStore {
     fn flush(&mut self, snapshot: &lunet_advisory_lock::locks::StateSnapshot) -> io::Result<()> {
         *self.flushes.lock().unwrap() += 1;
+        if let Some(tape) = &self.tape {
+            tape.lock().unwrap().push("flush");
+        }
         self.inner.flush(snapshot)
     }
 
@@ -384,7 +400,7 @@ fn clean_stop_writes_the_record_and_flushes_the_lock_table() {
     let tape = WriteTape::default();
     let disk = counting_disk(&tape);
     let fence = CountingFence::new();
-    let store = CountingStore::new(&state);
+    let store = CountingStore::new(&state).taped(Arc::clone(&fence.tape));
     let mut node =
         boot(&state, Arc::new(disk.clone()), fence.clone(), store.clone()).expect("the node boots");
     let identity = node.own_id_bytes();
@@ -397,7 +413,10 @@ fn clean_stop_writes_the_record_and_flushes_the_lock_table() {
     assert_eq!(fence.commits(), 2, "clean stop writes both marker rounds");
     assert_eq!(
         &*fence.tape.lock().unwrap(),
-        &vec!["commit", "drain", "commit"]
+        &vec!["commit", "drain", "flush", "commit"],
+        "the stop's writes land in order: the Stopping round, the sink \
+         drain, the state flush, the Stopped round — a flush moved \
+         before the first round fails here"
     );
     let copies = fence.final_copies();
     assert!(

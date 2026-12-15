@@ -405,11 +405,14 @@ local function main(options: Options)
     end
     own_id = node:own_id()
     log_membership(membership_log)
-    -- The v0.21.6 stop contract's drain point, wired to the reference
+    -- The stop contract's drain point, wired to the reference
     -- runtime's teardown machinery: the on_stop hook runs exactly once,
-    -- synchronous only, and the hosted node's graceful stop (wire close,
-    -- `stopped` marker, sink drain, `flushed` marker) executes there. No
-    -- Teal-side close machinery of our own runs outside this hook.
+    -- synchronous only, and the hosted node's graceful stop executes
+    -- there — the wire closes first, then the Stopping round, the view
+    -- record, the sink drain, the state tick and flush, and the
+    -- Stopped round (the write order lives in the architecture doc's
+    -- "Time, reincarnation, and durability" section). No Teal-side
+    -- close machinery of our own runs outside this hook.
     lunet.on_stop(
         function()
             log_membership(
@@ -1185,12 +1188,6 @@ local function main(options: Options)
                     local valid, kind, received_fingerprint, payload = transport.decode_peer(
                         packet
                     )
-                    local reincarnation_valid, reincarnation_system, reincarnation_old = transport.reincarnation(
-                        payload
-                    )
-                    local _ = reincarnation_valid
-                    local _ = reincarnation_system
-                    local _ = reincarnation_old
                     if valid and kind == transport.PEER_SNAPSHOT then
                         -- Membership snapshots are advisory evidence: a
                         -- foreign deployment's fingerprint drops the

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lunet_advisory_lock::spi::StateStore;
 use lunet_advisory_lock::wal_snapshot::WalSnapshotStore;
-use lunet_advisory_lock::{OUTPUT_REPLY, OUTPUT_SEND, StateStatusRaw, census_paths};
+use lunet_advisory_lock::{
+    OUTPUT_REPLY, OUTPUT_SEND, StateStatusRaw, census_paths, superblock_path,
+};
 
 unsafe extern "C" {
     fn lunet_lock_node_new(
@@ -311,6 +313,29 @@ fn take_lock(rig: &mut [AbiNode], leader: usize, json: &str, buf: &mut [u8]) -> 
     panic!("the lock never committed in 64 rounds");
 }
 
+/// A proposal over a RESUMED cluster: the restored view's primary must
+/// re-establish before it can propose, so the request rides round by
+/// round until the node that claims leadership accepts it (a refused
+/// proposal executes nothing; the exactly-once seat is never taken).
+fn propose_lock(rig: &mut [AbiNode], json: &str, buf: &mut [u8]) -> Vec<u8> {
+    for _ in 0..64 {
+        let leader = rig.iter().position(|node| node.leader() == node.id);
+        if let Some(leader) = leader
+            && rig[leader].request(json) == 0
+        {
+            for _ in 0..64 {
+                let replies = round(rig, buf);
+                if let Some(reply) = replies.into_iter().find(|bytes| contains(bytes, GRANTED)) {
+                    return reply;
+                }
+            }
+            panic!("the lock never committed in 64 rounds");
+        }
+        round(rig, buf);
+    }
+    panic!("no leader accepted the proposal in 64 rounds");
+}
+
 const GRANTED: &[u8] = b"\"granted\":true";
 
 fn contains(bytes: &[u8], needle: &[u8]) -> bool {
@@ -470,6 +495,189 @@ fn the_stop_takes_the_load_it_owes_the_flush() {
     assert_eq!(
         reheld, held,
         "the stop-before-demand rewrote the artefact with the same table"
+    );
+}
+
+/// The recency law composed over the default store pair — the real WAL
+/// snapshot store beside the real marker record on disk, end to end
+/// through the C ABI. The killed life's steady ticks write the WAL
+/// strictly past the record, and the next boot must demote the flushed
+/// verdict: forget the artefact, mint the fresh identity, announce the
+/// reincarnation. The named mutant: an engine change that makes the
+/// WAL's OPEN touch the file's write time demotes every clean boot —
+/// fresh identities forever — and the clean-resume leg fails here.
+#[test]
+fn the_recency_law_rides_the_composed_default_store_pair() {
+    let root = scratch("recency-composed");
+    let record = superblock_path(&root.join("a.nonce"));
+    let wal = root.join("a.nonce.wal");
+    let config = tbio::marker::MarkerConfig::new(0, 1);
+    let mut buf = vec![0u8; DATAGRAM];
+
+    // Life one: a lock commits, its live record lands in the WAL, and
+    // the trio stops cleanly — the flush strictly before the record's
+    // rounds, so the record vouches for the artefact beneath it.
+    let mut rig = vec![
+        AbiNode::new(&root, "a"),
+        AbiNode::new(&root, "b"),
+        AbiNode::new(&root, "c"),
+    ];
+    let _ = census_paths();
+    let leader = elect(&mut rig, &mut buf);
+    let reply = take_lock(
+        &mut rig,
+        leader,
+        &set_json(
+            "00000000-0000-4000-8000-000000000011",
+            9011,
+            11,
+            "22222222-2222-2222-2222-222222222222",
+        ),
+        &mut buf,
+    );
+    assert!(contains(&reply, GRANTED), "the lock grants");
+    let mut status = rig[leader].state_status();
+    for _ in 0..40 {
+        if status.eph_completed_records == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        rig[leader].state_tick();
+        status = rig[leader].state_status();
+    }
+    assert_eq!(
+        status.eph_completed_records, 1,
+        "the committed lock's live record landed in the WAL"
+    );
+    for node in rig.iter() {
+        assert_eq!(node.stop(), 0, "the first life's stop is clean");
+    }
+    drop(rig);
+    let first =
+        tbio::marker::classify(&record, config).expect("the clean stop's record classifies");
+    assert_eq!(first.state, tbio::marker::MarkerState::Flushed);
+
+    // One full second: coarse-mtime filesystems round to the second,
+    // and the later life's ticks must land strictly after the record.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    // Life two: the clean resume over the composed pair. The record
+    // vouches for the artefact, so the boot resumes the recorded
+    // identity — the freshness probe reads the WAL file's metadata at
+    // the gate, and the open must not have touched it.
+    let mut rig = vec![
+        AbiNode::new(&root, "a"),
+        AbiNode::new(&root, "b"),
+        AbiNode::new(&root, "c"),
+    ];
+    let resume = census_paths();
+    assert!(
+        resume.contains(&"boot.clean"),
+        "the vouched artefact resumes clean: {resume:?}"
+    );
+    assert!(
+        !resume.contains(&"marker.read.recency-crash"),
+        "no recency demotion on a clean resume: {resume:?}"
+    );
+
+    // The killed life's steady ticks: one more lock commits, every
+    // replica's apply notes it, and the tick submits it into node a's
+    // WAL — the file's write time moves strictly past the record's.
+    let reply = propose_lock(
+        &mut rig,
+        "{\"op\":\"set\",\"message_id\":\"00000000-0000-4000-8000-000000000012\",\"client_id\":1,\"request_num\":2,\"lock_id\":9012,\"lease\":{\"lease_id\":12,\"holder\":\"44444444-4444-4444-4444-444444444444\",\"lease_ms\":30000}}",
+        &mut buf,
+    );
+    assert!(contains(&reply, GRANTED), "the second lock grants");
+    let record_time = fs::metadata(&record)
+        .expect("the record exists")
+        .modified()
+        .expect("the record names its write time");
+    let mut ticked = false;
+    let mut killed_write = None;
+    for _ in 0..40 {
+        rig[0].state_tick();
+        let wal_time = fs::metadata(&wal)
+            .expect("the artefact exists")
+            .modified()
+            .expect("the artefact names its write time");
+        if wal_time > record_time {
+            ticked = true;
+            killed_write = Some(wal_time);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        ticked,
+        "the killed life's steady ticks wrote the WAL strictly past the record"
+    );
+    let killed_write = killed_write.expect("the loop named the killed life's write");
+
+    // The kill: no stop, no marker round — the record still carries
+    // the clean stop's flushed verdict while the artefact names the
+    // later life. One full second: coarse-mtime filesystems round to
+    // the second, and the crashed boot's re-laid-out artefact must land
+    // strictly after the killed life's last tick.
+    drop(rig);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    // Life three: the record alone still says clean; the recency law
+    // demotes it — the boot classifies crashed, forgets the artefact,
+    // mints the fresh identity, and announces the reincarnation.
+    let third = AbiNode::new(&root, "a");
+    let demoted = census_paths();
+    assert!(
+        demoted.contains(&"marker.read.recency-crash"),
+        "the recency law demotes the flushed verdict: {demoted:?}"
+    );
+    assert!(
+        demoted.contains(&"boot.crashed"),
+        "the boot classifies crashed: {demoted:?}"
+    );
+    assert!(
+        demoted.contains(&"boot.reincarnate"),
+        "the boot announces the reincarnation: {demoted:?}"
+    );
+    assert!(
+        !demoted.contains(&"boot.clean"),
+        "no clean verdict survives an artefact newer than the record: {demoted:?}"
+    );
+    assert_eq!(third.stop(), 0, "the demoted life's stop is clean");
+    drop(third);
+
+    // The mint, pinned on the record the stopped life wrote: the fresh
+    // identity, never the dead life's.
+    let minted =
+        tbio::marker::classify(&record, config).expect("the stopped life's record classifies");
+    assert_ne!(
+        minted.identity.to_bytes(),
+        first.identity.to_bytes(),
+        "the recorded identity died with the killed life: the boot minted fresh"
+    );
+
+    // The forget, pinned on the file's own clock: the crashed boot
+    // deleted the artefact and re-laid-out a fresh one, so the file's
+    // write time post-dates the killed life's last tick. A skipped
+    // forget leaves the artefact carrying the killed life's write time
+    // and fails here. (The inode is no witness: a delete-and-recreate
+    // may legally reuse the freed inode number, and Linux allocators
+    // do.)
+    let relaid = fs::metadata(&wal)
+        .expect("the re-laid-out artefact exists")
+        .modified()
+        .expect("the re-laid-out artefact names its write time");
+    assert!(
+        relaid > killed_write,
+        "the crashed boot deleted and re-laid-out the unvouched artefact"
+    );
+    let forgotten = {
+        let store = WalSnapshotStore::new(&wal).expect("the re-laid-out artefact reopens");
+        store.load().expect("the load reads")
+    };
+    assert_eq!(
+        forgotten, None,
+        "the re-laid-out artefact carries no lock of the killed life"
     );
 }
 
