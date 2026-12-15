@@ -19,9 +19,16 @@ end
 -- Three transport rows with distinct systems and opaque 128-bit identities.
 local function members(): {cluster_config.ClusterNode}
     local nodes: {cluster_config.ClusterNode} = {}
+    -- The systems at full width too, the coordinate pair's flip values:
+    -- u128::MAX, the high bit, and one — distinct full-width seats.
     local identities = {
         "340282366920938463463374607431768211455",
         "170141183460469231731687303715884105728",
+        "1",
+    }
+    local systems = {
+        "340282366920938463463374607431768211455",
+        "170141183460469231731687303715884105729",
         "1",
     }
     for index = 1, 3 do
@@ -29,7 +36,7 @@ local function members(): {cluster_config.ClusterNode}
             nodes,
             {
                 id = index,
-                system = index,
+                system = systems[index],
                 identity = identities[index],
                 name = ({"a", "b", "c"})[index] as string,
                 host = "127.0.0.1",

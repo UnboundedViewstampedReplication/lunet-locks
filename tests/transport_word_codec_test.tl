@@ -88,19 +88,25 @@ tested.test(
 -- with every refusal. The lease-sequencer host's remap trigger rides
 -- this shape on the other side of the tree. The old identity is the
 -- standard sixteen big-endian bytes; the reader answers its decimal
--- text.
+-- text. The system seat is full width: sixteen big-endian bytes that
+-- decode to the u128 maximum, so a reader that narrows the seat to any
+-- slice of it answers a different number and the pin below fails.
 local function announcement(with_old: boolean): string
     -- The core's 20-byte big-endian (tag, era, view, slot) header: tag 13
-    -- as a big-endian u32, then the body discriminant, system u16,
-    -- present flag, and the optional old identity (big-endian bytes).
+    -- as a big-endian u32, then the body discriminant byte, the system's
+    -- sixteen big-endian bytes (the full u128), the one-byte present flag
+    -- (0 = no old identity, 1 = present), the optional sixteen-byte old
+    -- identity, and the new identity plus the committed/prepared slots.
     local header = string.rep("\0", 3) .. string.char(13) .. string.rep("\0", 16)
-    local body = string.char(13, 0, 3, with_old and 1 or 0)
+    local discriminant = string.char(13)
+    local system = string.rep("\xff", 16)
+    local flag = string.char(with_old and 1 or 0)
     local old = string.rep("\0", 15) .. string.char(42)
     local tail = string.rep("\0", 32)
     if with_old then
-        return header .. body .. old .. tail
+        return header .. discriminant .. system .. flag .. old .. tail
     end
-    return header .. body .. tail
+    return header .. discriminant .. system .. flag .. tail
 end
 
 tested.test(
@@ -114,9 +120,10 @@ tested.test(
         )
         tested.assert(
             {
-                given = "a 56-byte and a 72-byte announcement",
-                should = "read the system word; the old identity only when present",
-                expected = "true:3::true:3:42",
+                given = "a 70-byte and an 86-byte announcement",
+                should = "read the full-width system word; the old identity only when present",
+                expected = "true:340282366920938463463374607431768211455::"
+                    .. "true:340282366920938463463374607431768211455:42",
                 actual = tostring(valid_none)
                     .. ":"
                     .. tostring(system_none)
@@ -134,24 +141,39 @@ tested.test(
         local wrong_discriminant = announcement(false):sub(1, 20)
             .. string.char(12)
             .. announcement(false):sub(22)
-        local wrong_length = announcement(false):sub(1, 55)
-        local zero_old = announcement(true):sub(1, 23)
-            .. string.char(0)
-            .. announcement(true):sub(25)
+        -- One byte short of the no-old length: the pin is exact, so a
+        -- reader that accepts any other length fails here.
+        local wrong_length = announcement(false):sub(1, 69)
+        -- The retired pre-widening shape — a 56-byte frame with a two-byte
+        -- system seat — is not this wire; the reader must refuse it.
+        local retired_shape = string.rep("\0", 3)
+            .. string.char(13)
+            .. string.rep("\0", 16)
+            .. string.char(13, 0, 3, 0)
+            .. string.rep("\0", 32)
+        -- A present flag with an all-zero old identity: the zero identity
+        -- is the unassigned sentinel, never a lawful old member.
+        local zero_old = announcement(false):sub(1, 37)
+            .. string.char(1)
+            .. string.rep("\0", 16)
+            .. string.rep("\0", 32)
         local refused_tag = transport.reincarnation(wrong_tag)
         local refused_discriminant = transport.reincarnation(wrong_discriminant)
         local refused_length = transport.reincarnation(wrong_length)
+        local refused_retired = transport.reincarnation(retired_shape)
         local refused_zero_old = transport.reincarnation(zero_old)
         tested.assert(
             {
-                given = "a wrong tag, a wrong body discriminant, a short frame, a zero old identity",
+                given = "a wrong tag, a wrong body discriminant, a short frame, a retired 56-byte shape, a zero old identity",
                 should = "refuse each one: the reader never guesses",
-                expected = "false:false:false:false",
+                expected = "false:false:false:false:false",
                 actual = tostring(refused_tag)
                     .. ":"
                     .. tostring(refused_discriminant)
                     .. ":"
                     .. tostring(refused_length)
+                    .. ":"
+                    .. tostring(refused_retired)
                     .. ":"
                     .. tostring(refused_zero_old),
             }

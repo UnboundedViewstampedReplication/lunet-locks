@@ -25,14 +25,17 @@ use crate::ffi::{JournalSink, ViewRecord, read_view_record};
 use tbio::marker;
 
 /// The durable marker coordinates, independent of the platform backend.
+/// Both seats at full identity width: the cluster names the cluster and
+/// the system names the host, matching the widened wire (`HostId` is
+/// `NonZeroU128`-backed) and the vendored marker record's `u128` seats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkerConfig {
     cluster: u128,
-    system: u16,
+    system: u128,
 }
 
 impl MarkerConfig {
-    pub(crate) const fn new(cluster: u128, system: u16) -> Self {
+    pub(crate) const fn new(cluster: u128, system: u128) -> Self {
         Self { cluster, system }
     }
 
@@ -40,7 +43,7 @@ impl MarkerConfig {
         self.cluster
     }
 
-    pub(crate) const fn host_identifier(self) -> u16 {
+    pub(crate) const fn host_identifier(self) -> u128 {
         self.system
     }
 }
@@ -327,7 +330,7 @@ impl GateStore {
         state: &Path,
         sink: SinkDoor,
         cluster: u128,
-        system: u16,
+        system: u128,
         ops: Arc<Mutex<Vec<String>>>,
         artefact: Option<SystemTime>,
     ) -> GateStore {
@@ -454,12 +457,9 @@ fn read_copies_disk_zig(
             crate::trace_line!("marker.read.refused");
             return boot_read_checksum_refusal(superblock, "the quorum read");
         }
-        if code == marker::INCOMPATIBLE {
-            crate::trace_line!("marker.read.incompatible");
-            return io::Error::other(format!(
-                "the marker's format is not recognised (FFI code {code}): invalid, never converted"
-            ));
-        }
+        // The record carries no format version and no read refuses on one
+        // (the versionless law): the guard is the host coordinate pair,
+        // refused as CORRUPT above.
         crate::trace_line!("marker.read.failed");
         io::Error::other(format!("the marker quorum read failed (FFI code {code})"))
     })?;
@@ -569,26 +569,31 @@ fn write_windows_marker_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// The Windows single-file record layout (43 bytes, big-endian):
-/// magic `"LWM2"` (0..4), cluster u128 (4..20), system u16
-/// (20..22), opaque identity [u8; 16] (22..38), state u8 (38), CRC-32
-/// IEEE u32 (39..43) over bytes 0..39. The identity is copied verbatim;
-/// no system/crash interpretation or format conversion is involved.
+/// The Windows single-file record layout (57 bytes, big-endian):
+/// magic `"LWM3"` (0..4), cluster u128 (4..20), system u128
+/// (20..36), opaque identity [u8; 16] (36..52), state u8 (52), CRC-32
+/// IEEE u32 (53..57) over bytes 0..53. The identity is copied verbatim;
+/// no system/crash interpretation or format conversion is involved. The
+/// system seat rides at the same full identity width as the cluster and
+/// the widened wire's `HostId`; the version-three magic names this
+/// layout, and a version-two file (the u16 system seat) refuses at the
+/// magic — loudly, never converted, the operator's reset tool the only
+/// recovery.
 ///
 /// This codec is cfg-independent so its state-table discipline can be
 /// tested on the host; only the Windows disk backend calls it.
 #[cfg(any(target_os = "windows", test))]
-fn encode_windows_marker(config: MarkerConfig, identity: [u8; 16], marker: Marker) -> [u8; 43] {
+fn encode_windows_marker(config: MarkerConfig, identity: [u8; 16], marker: Marker) -> [u8; 57] {
     use crate::journal::crc32_ieee;
 
-    let mut bytes = [0u8; 43];
-    bytes[0..4].copy_from_slice(b"LWM2");
+    let mut bytes = [0u8; 57];
+    bytes[0..4].copy_from_slice(b"LWM3");
     bytes[4..20].copy_from_slice(&config.cluster_number().to_be_bytes());
-    bytes[20..22].copy_from_slice(&config.host_identifier().to_be_bytes());
-    bytes[22..38].copy_from_slice(&identity);
-    bytes[38] = WindowsMarkerState::from(marker).code();
-    let checksum = crc32_ieee(&bytes[..39]);
-    bytes[39..43].copy_from_slice(&checksum.to_be_bytes());
+    bytes[20..36].copy_from_slice(&config.host_identifier().to_be_bytes());
+    bytes[36..52].copy_from_slice(&identity);
+    bytes[52] = WindowsMarkerState::from(marker).code();
+    let checksum = crc32_ieee(&bytes[..53]);
+    bytes[53..57].copy_from_slice(&checksum.to_be_bytes());
     bytes
 }
 
@@ -607,21 +612,21 @@ fn decode_windows_marker(bytes: &[u8], config: MarkerConfig) -> io::Result<(Node
              the marker is never repaired or converted",
         )
     };
-    if bytes.len() != 43 || &bytes[0..4] != b"LWM2" {
+    if bytes.len() != 57 || &bytes[0..4] != b"LWM3" {
         return Err(invalid());
     }
-    let stored = u32::from_be_bytes(bytes[39..43].try_into().map_err(|_| invalid())?);
-    if stored != crc32_ieee(&bytes[..39]) {
+    let stored = u32::from_be_bytes(bytes[53..57].try_into().map_err(|_| invalid())?);
+    if stored != crc32_ieee(&bytes[..53]) {
         return Err(invalid());
     }
     let cluster = u128::from_be_bytes(bytes[4..20].try_into().map_err(|_| invalid())?);
-    let system = u16::from_be_bytes(bytes[20..22].try_into().map_err(|_| invalid())?);
+    let system = u128::from_be_bytes(bytes[20..36].try_into().map_err(|_| invalid())?);
     if cluster != config.cluster_number() || system != config.host_identifier() {
         return Err(invalid());
     }
     let mut identity = [0u8; 16];
-    identity.copy_from_slice(&bytes[22..38]);
-    let state = WindowsMarkerState::try_from(bytes[38]).map_err(|_| invalid())?;
+    identity.copy_from_slice(&bytes[36..52]);
+    let state = WindowsMarkerState::try_from(bytes[52]).map_err(|_| invalid())?;
     Ok((
         NodeId::new(u128::from_le_bytes(identity)),
         Marker::from(state),
@@ -770,7 +775,13 @@ mod codec_tests {
 
     #[test]
     fn the_single_record_roundtrips_every_marker_state() {
-        let config = MarkerConfig::new(0xfedc_ba98_7654_3210_0123_4567_89ab_cdef, 42);
+        // Both coordinate seats at full identity width — the sign-extension
+        // pair the estate's flip detector rides on: a codec that narrows
+        // or swaps either seat fails here.
+        let config = MarkerConfig::new(
+            0xfedc_ba98_7654_3210_0123_4567_89ab_cdef,
+            0x8000_0000_0000_0000_0000_0000_0000_0001,
+        );
         let identity = [
             0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
             0xee, 0xff,
@@ -782,9 +793,9 @@ mod codec_tests {
             (Marker::Joining, WindowsMarkerState::Unflushed),
         ] {
             let encoded = encode_windows_marker(config, identity, marker);
-            assert_eq!(encoded.len(), 43);
-            assert_eq!(encoded[38], state.code());
-            assert_eq!(&encoded[22..38], &identity);
+            assert_eq!(encoded.len(), 57);
+            assert_eq!(encoded[52], state.code());
+            assert_eq!(&encoded[36..52], &identity);
             let decoded = decode_windows_marker(&encoded, config).unwrap();
             assert_eq!(decoded.0.0.to_le_bytes(), identity);
             assert_eq!(decoded.1, Marker::from(state));
@@ -796,14 +807,14 @@ mod codec_tests {
         let config = MarkerConfig::new(7, 42);
         let valid = encode_windows_marker(config, [0x5a; 16], Marker::Stopped);
         let mut bad_state = valid;
-        bad_state[38] = 0xff;
+        bad_state[52] = 0xff;
         let mut bad_checksum = valid;
-        bad_checksum[22] ^= 1;
+        bad_checksum[36] ^= 1;
         let mut bad_magic = valid;
         bad_magic[3] = b'1';
         for bytes in [
             b"garbage".to_vec(),
-            valid[..38].to_vec(),
+            valid[..52].to_vec(),
             bad_state.to_vec(),
             bad_checksum.to_vec(),
             bad_magic.to_vec(),
@@ -832,9 +843,9 @@ mod codec_tests {
     fn an_unknown_state_byte_refuses_even_behind_a_valid_checksum() {
         let config = MarkerConfig::new(7, 42);
         let mut bytes = encode_windows_marker(config, [0x5a; 16], Marker::Stopped);
-        bytes[38] = 0xff;
-        let checksum = crate::journal::crc32_ieee(&bytes[..39]);
-        bytes[39..43].copy_from_slice(&checksum.to_be_bytes());
+        bytes[52] = 0xff;
+        let checksum = crate::journal::crc32_ieee(&bytes[..53]);
+        bytes[53..57].copy_from_slice(&checksum.to_be_bytes());
         assert_eq!(
             WindowsMarkerState::try_from(0),
             Ok(WindowsMarkerState::Unflushed)
@@ -885,7 +896,7 @@ mod windows_tests {
         dir
     }
 
-    fn store(state: &Path, cluster: u128, system: u16) -> GateStore {
+    fn store(state: &Path, cluster: u128, system: u128) -> GateStore {
         GateStore::new(
             state,
             Arc::new(Mutex::new(None)),
@@ -984,7 +995,7 @@ mod unix_tests {
         Arc::new(Mutex::new(None))
     }
 
-    fn store(state: &Path, cluster: u128, system: u16) -> GateStore {
+    fn store(state: &Path, cluster: u128, system: u128) -> GateStore {
         GateStore::new(
             state,
             door(),

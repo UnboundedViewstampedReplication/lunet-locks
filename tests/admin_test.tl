@@ -96,21 +96,28 @@ tested.test(
     function()
         local admin = require("admin")
         local identity = "340282366920938463463374607431768211455"
+        -- The system edge is the u128 band's top, not the old u16's: the
+        -- broadcast wire's system seat is the widened sixteen bytes.
+        local system_max = "340282366920938463463374607431768211455"
         local payload = admin.encode_join(
-            4294967295, 65535, identity, "n4", "127.0.0.1:27104"
+            4294967295, system_max, identity, "n4", "127.0.0.1:27104"
         )
         local valid, change = admin.decode_change(payload)
         local verb_valid, verb = admin.decode_verb(
             '{"action":"join","message_id":"00000000-0000-0000-0000-000000000001",'
-                .. '"id":4294967295,"system":65535,"identity":"'
+                .. '"id":4294967295,"system":"'
+                .. system_max
+                .. '","identity":"'
                 .. identity
                 .. '","name":"n4","endpoint":"127.0.0.1:27104"}'
         )
         tested.assert(
             {
-                given = "a join at the u32/u16/u128 edges",
+                given = "a join at the u32/u128 edges",
                 should = "preserve transport, system, identity, name and endpoint",
-                expected = "true:true:4294967295:65535:"
+                expected = "true:true:4294967295:"
+                    .. system_max
+                    .. ":"
                     .. identity
                     .. ":n4:127.0.0.1:27104:true",
                 actual = tostring(valid)
@@ -134,7 +141,7 @@ tested.test(
             }
         )
         local zero_refused = pcall(
-            function() admin.encode_join(4, 7, "0", "n4", "127.0.0.1:27104") end
+            function() admin.encode_join(4, "7", "0", "n4", "127.0.0.1:27104") end
         )
         local malformed_payload = string.char(4, string.byte("J"))
             .. string.rep("\0", 22)

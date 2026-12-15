@@ -8,7 +8,7 @@ tested.test(
         local function voter(id: integer, weight: integer): Member
             return {
                 id = id,
-                system = id,
+                system = tostring(id),
                 identity = tostring(id),
                 weight = weight,
                 endpoint = "127.0.0.1:" .. tostring(7000 + id),
@@ -82,7 +82,7 @@ tested.test(
         local function voter(id: integer, weight: integer): Member
             return {
                 id = id,
-                system = id,
+                system = tostring(id),
                 identity = tostring(id),
                 weight = weight,
                 endpoint = "127.0.0.1:" .. tostring(7000 + id),
@@ -98,7 +98,7 @@ tested.test(
         }
         local function outcome(members: {Member}, action: string, id: integer): string
             local changed, updated = snapshot.apply_change(
-                members, action, id, 0, "", ""
+                members, action, id, "", "", ""
             )
             local model: Model = {era = 1, slot = 0, members = updated}
             return tostring(changed)
@@ -153,17 +153,22 @@ tested.test(
     function()
         local snapshot = require("snapshot")
         local identity = "340282366920938463463374607431768211455"
+        -- Both members' systems at full width too: the wire's system seat
+        -- is the widened sixteen bytes, so the round trip forces every
+        -- byte of the coordinate pair, not only the identity's.
+        local system_max = "340282366920938463463374607431768211455"
+        local system_high = "170141183460469231731687303715884105728"
         local members: {snapshot.SnapshotMember} = {
             {
                 id = 1,
-                system = 1,
+                system = system_max,
                 identity = identity,
                 weight = 1,
                 endpoint = "127.0.0.1:7001",
             },
             {
                 id = 4294967295,
-                system = 65535,
+                system = system_high,
                 identity = "170141183460469231731687303715884105728",
                 weight = 0,
                 endpoint = "127.0.0.1:7002",
@@ -178,9 +183,13 @@ tested.test(
             {
                 given = "two members with full-width opaque identities",
                 should = "round-trip identity and system in both wire and sidecar",
-                expected = "true:true:2:0:1:"
+                expected = "true:true:2:0:"
+                    .. system_max
+                    .. ":"
                     .. identity
-                    .. ":4294967295:65535:170141183460469231731687303715884105728:true:true",
+                    .. ":4294967295:"
+                    .. system_high
+                    .. ":170141183460469231731687303715884105728:true:true",
                 actual = tostring(valid)
                     .. ":"
                     .. tostring(sidecar_valid)
@@ -201,17 +210,17 @@ tested.test(
                     .. ":"
                     .. tostring(sidecar.members[1].identity == identity)
                     .. ":"
-                    .. tostring(sidecar.members[2].system == 65535),
+                    .. tostring(sidecar.members[2].system == system_high),
             }
         )
         local joined, updated = snapshot.apply_change(
-            {members[1]}, "join", 2, 65535, identity, "127.0.0.1:7002"
+            {members[1]}, "join", 2, system_high, identity, "127.0.0.1:7002"
         )
         tested.assert(
             {
                 given = "a join carrying an explicit system and identity",
                 should = "record both on the new weight-zero member",
-                expected = "true:65535:" .. identity,
+                expected = "true:" .. system_high .. ":" .. identity,
                 actual = tostring(joined)
                     .. ":"
                     .. tostring(updated[2].system)

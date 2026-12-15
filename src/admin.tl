@@ -41,7 +41,7 @@ local record Verb
     action: string
     message_id: string
     id: integer
-    system: integer
+    system: string
     identity: string
     name: string
     endpoint: string
@@ -50,7 +50,7 @@ end
 local record MemberChange
     kind: string
     id: integer
-    system: integer
+    system: string
     identity: string
     name: string
     endpoint: string
@@ -65,7 +65,7 @@ local function empty_verb(): Verb
         action = "",
         message_id = "",
         id = 0,
-        system = 0,
+        system = "",
         identity = "",
         name = "",
         endpoint = "",
@@ -76,7 +76,7 @@ local function empty_change(): MemberChange
     return {
         kind = "",
         id = 0,
-        system = 0,
+        system = "",
         identity = "",
         name = "",
         endpoint = "",
@@ -130,17 +130,15 @@ local function decode_verb(json: string): (boolean, Verb)
     end
     local name = ""
     local endpoint = ""
-    local system = 0
+    local system = ""
     local identity = ""
     if action == "join" then
-        local system_text = json:match('"system"%s*:%s*(%d+)')
-        system = (system_text and tonumber(system_text) or 0) as integer
+        system = json:match('"system"%s*:%s*"([0-9]+)"') or ""
         identity = json:match('"identity"%s*:%s*"([^"]*)"') or ""
         name = json:match('"name"%s*:%s*"([^"]*)"') or ""
         endpoint = json:match('"endpoint"%s*:%s*"([^"]*)"') or ""
         if
-            system < 1
-            or system > 65535
+            not cluster_config.identity_valid(system)
             or not cluster_config.identity_valid(identity)
             or name:match("^[%w_-]+$") == nil
         then
@@ -164,15 +162,15 @@ local function decode_verb(json: string): (boolean, Verb)
 end
 
 -- The ADMIN peer payload for a join: direction byte, join kind, transport
--- u32, system u16, identity's sixteen big-endian bytes, and the
+-- u32, the system's and the identity's sixteen big-endian bytes each (both
+-- coordinates at full u128 width), and the
 -- length-delimited name and endpoint peers add to their addressing tables.
 local function encode_join(
-    id: integer, system: integer, identity: string, name: string, endpoint: string
+    id: integer, system: string, identity: string, name: string, endpoint: string
 ): string
     assert(
         valid_member_id(tostring(id))
-            and system >= 1
-            and system <= 65535
+            and cluster_config.identity_valid(system)
             and name:match("^[%w_-]+$") ~= nil,
         "admin: invalid join member"
     )
@@ -180,7 +178,7 @@ local function encode_join(
     return ADMIN_DIRECTION
         .. JOIN_KIND
         .. word_codec.u32_bytes(id)
-        .. word_codec.u16_bytes(system)
+        .. cluster_config.identity_bytes(system)
         .. cluster_config.identity_bytes(identity)
         .. word_codec.u16_bytes(#name)
         .. name
@@ -205,28 +203,27 @@ local function decode_change(payload: string): (boolean, MemberChange)
     local kind = payload:sub(2, 2)
     if kind == JOIN_KIND then
         local rest = payload:sub(3)
-        if #rest < 4 + 2 + 16 + 2 then
+        if #rest < 4 + 16 + 16 + 2 then
             return false, nothing
         end
         local id = word_codec.parse_u32(rest:sub(1, 4))
-        local system = word_codec.parse_u16(rest:sub(5, 6))
-        local identity = cluster_config.identity_text(rest:sub(7, 22))
-        local name_len = word_codec.parse_u16(rest:sub(23, 24))
-        if #rest < 4 + 2 + 16 + 2 + name_len + 2 then
+        local system = cluster_config.identity_text(rest:sub(5, 20))
+        local identity = cluster_config.identity_text(rest:sub(21, 36))
+        local name_len = word_codec.parse_u16(rest:sub(37, 38))
+        if #rest < 4 + 16 + 16 + 2 + name_len + 2 then
             return false, nothing
         end
-        local name = rest:sub(25, 24 + name_len)
+        local name = rest:sub(39, 38 + name_len)
         local endpoint_len = word_codec.parse_u16(
-            rest:sub(25 + name_len, 26 + name_len)
+            rest:sub(39 + name_len, 40 + name_len)
         )
-        if #rest < 4 + 2 + 16 + 2 + name_len + 2 + endpoint_len then
+        if #rest < 4 + 16 + 16 + 2 + name_len + 2 + endpoint_len then
             return false, nothing
         end
-        local endpoint = rest:sub(27 + name_len, 26 + name_len + endpoint_len)
+        local endpoint = rest:sub(41 + name_len, 40 + name_len + endpoint_len)
         if
             not valid_member_id(tostring(id))
-            or system < 1
-            or system > 65535
+            or not cluster_config.identity_valid(system)
             or not cluster_config.identity_valid(identity)
             or name:match("^[%w_-]+$") == nil
         then
@@ -258,7 +255,7 @@ local function decode_change(payload: string): (boolean, MemberChange)
             {
                 kind = "leave",
                 id = id,
-                system = 0,
+                system = "",
                 identity = "",
                 name = "",
                 endpoint = "",

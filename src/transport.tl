@@ -126,8 +126,8 @@ local REINCARNATION_TAG = 13
 -- committed/prepared slots. Transport ids never appear. The lengths are
 -- pinned by the core's own round-trip test: 56 bytes without the old
 -- identity, 72 with it.
-local REINCARNATION_BYTES = 56
-local REINCARNATION_WITH_OLD_BYTES = 72
+local REINCARNATION_BYTES = 70
+local REINCARNATION_WITH_OLD_BYTES = 86
 
 -- A lawful old identity is a non-zero opaque u128 decimal string.
 local function identity_lawful(identity: string): boolean
@@ -137,32 +137,35 @@ end
 -- The `{system, old}` fields inside a `Reincarnate` announcement. The
 -- system keys reincarnation; `old` is opaque and has no transport id to
 -- remap. Source attribution stays with the descriptor's endpoint row.
-local function reincarnation(payload: string): (boolean, integer, string)
+-- The body's system seat is the widened wire's sixteen big-endian bytes
+-- (header 20, body discriminant 1, system 16): the offsets and the two
+-- total lengths follow the packed Reincarnation the pinned core emits.
+local function reincarnation(payload: string): (boolean, string, string)
     if #payload ~= REINCARNATION_BYTES and #payload ~= REINCARNATION_WITH_OLD_BYTES then
-        return false, 0, ""
+        return false, "", ""
     end
     if word_codec.parse_u32(payload:sub(1, 4)) ~= REINCARNATION_TAG then
-        return false, 0, ""
+        return false, "", ""
     end
     if payload:byte(21) ~= REINCARNATION_TAG then
-        return false, 0, ""
+        return false, "", ""
     end
-    local system = ((payload:byte(22) or 0) * 256 + (payload:byte(23) or 0)) as integer
-    if system < 1 or system > 65535 then
-        return false, 0, ""
+    local system = cluster_config.identity_text(payload:sub(22, 37))
+    if not identity_lawful(system) then
+        return false, "", ""
     end
     local old = ""
     if #payload == REINCARNATION_WITH_OLD_BYTES then
-        if payload:byte(24) ~= 0 and payload:byte(24) ~= 1 then
-            return false, 0, ""
+        if payload:byte(38) ~= 0 and payload:byte(38) ~= 1 then
+            return false, "", ""
         end
-        old = payload:byte(24) == 1
-            and cluster_config.identity_text(payload:sub(25, 40)) or ""
+        old = payload:byte(38) == 1
+            and cluster_config.identity_text(payload:sub(39, 54)) or ""
         if not identity_lawful(old) then
-            return false, 0, ""
+            return false, "", ""
         end
-    elseif payload:byte(24) ~= 0 then
-        return false, 0, ""
+    elseif payload:byte(38) ~= 0 then
+        return false, "", ""
     end
     return true, system, old
 end

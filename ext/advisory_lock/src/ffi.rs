@@ -1341,7 +1341,7 @@ impl Node {
     /// Bind a host transport address to an opaque identity and system.
     /// Peers learn a joining member's endpoint before its commit; this is
     /// host addressing only and emits no protocol transition or output.
-    pub fn bind_member(&mut self, transport: u32, system: u16, identity: NodeId) -> i32 {
+    pub fn bind_member(&mut self, transport: u32, system: u128, identity: NodeId) -> i32 {
         if self.stopped {
             return STOPPED;
         }
@@ -1488,7 +1488,7 @@ impl Node {
     /// Drive a reconfiguration operation on this node: `op` is one of the
     /// `RECONFIGURE_*` codes, `member` the target member id, `position` the
     /// join succession position (`POSITION_APPEND` appends at the end).
-    pub fn reconfigure(&mut self, op: u32, member: NodeId, system: u16, position: u32) -> i32 {
+    pub fn reconfigure(&mut self, op: u32, member: NodeId, system: u128, position: u32) -> i32 {
         if self.stopped {
             return STOPPED;
         }
@@ -1932,7 +1932,7 @@ fn valid_message_payloads(message: &Message) -> bool {
 #[derive(Debug)]
 struct MemberEntry {
     transport: u32,
-    system: u16,
+    system: u128,
     identity: u128,
     name: String,
     joined: bool,
@@ -1973,7 +1973,7 @@ fn parse_member_entry(entry: &[u8]) -> Option<MemberEntry> {
     let mut fields = prefix.split(':');
     let transport = fields.next()?.parse::<u32>().ok()?;
     let identity = parse_identity_text(fields.next()?)?;
-    let system = fields.next()?.parse::<u16>().ok()?;
+    let system = fields.next()?.parse::<u128>().ok()?;
     if fields.next().is_some() {
         return None;
     }
@@ -2746,6 +2746,14 @@ fn cluster_from_words(w0: u32, w1: u32, w2: u32, w3: u32) -> u128 {
     (u128::from(w0) << 96) | (u128::from(w1) << 64) | (u128::from(w2) << 32) | u128::from(w3)
 }
 
+/// The system coordinate's four C-ABI words, the same big-endian u32
+/// limbs as the cluster's: the widened wire's `HostId` is a full u128 and
+/// the ABI carries it as the four words the Lua runtime can declare.
+/// Zero (the unassigned sentinel) is refused by the callers' `HostId::new`.
+fn system_from_words(w0: u32, w1: u32, w2: u32, w3: u32) -> u128 {
+    cluster_from_words(w0, w1, w2, w3)
+}
+
 /// The creators' shared prologue: refuse the null out-slot, then slice the
 /// three buffers every creator takes. `None` is INVALID.
 unsafe fn creator_buffers(
@@ -2981,7 +2989,10 @@ pub unsafe extern "C" fn lunet_lock_node_own_id(node: *mut c_void, out_id: *mut 
 pub unsafe extern "C" fn lunet_lock_node_bind_member(
     node: *mut c_void,
     transport: u32,
-    system: u16,
+    system_w0: u32,
+    system_w1: u32,
+    system_w2: u32,
+    system_w3: u32,
     identity: *const u8,
 ) -> i32 {
     guarded(|| {
@@ -2992,7 +3003,11 @@ pub unsafe extern "C" fn lunet_lock_node_bind_member(
             return INVALID;
         }
         let identity = NodeId::new(u128::from_be_bytes(unsafe { *identity.cast::<[u8; 16]>() }));
-        node.bind_member(transport, system, identity)
+        node.bind_member(
+            transport,
+            system_from_words(system_w0, system_w1, system_w2, system_w3),
+            identity,
+        )
     })
 }
 
@@ -3050,7 +3065,10 @@ pub unsafe extern "C" fn lunet_lock_node_reconfigure(
     node: *mut c_void,
     op: u32,
     member: u32,
-    system: u16,
+    system_w0: u32,
+    system_w1: u32,
+    system_w2: u32,
+    system_w3: u32,
     identity: *const u8,
     position: u32,
 ) -> i32 {
@@ -3058,6 +3076,7 @@ pub unsafe extern "C" fn lunet_lock_node_reconfigure(
         let Some(node) = (unsafe { node.cast::<Node>().as_mut() }) else {
             return INVALID;
         };
+        let system = system_from_words(system_w0, system_w1, system_w2, system_w3);
         if op == RECONFIGURE_JOIN {
             if identity.is_null() {
                 return INVALID;
@@ -3418,6 +3437,59 @@ mod parse_member_entry_tests {
         assert!(
             parse_member_entry(b"\xff\xfe:5:3:alpha").is_none(),
             "non-UTF-8 refuses"
+        );
+    }
+}
+
+#[cfg(test)]
+mod coordinate_words_tests {
+    use super::{cluster_from_words, system_from_words};
+
+    /// The C-ABI words are the u128's big-endian u32 limbs, most
+    /// significant first: the widened coordinate crosses the ABI as four
+    /// words the Lua runtime can declare, and the composition here is the
+    /// one place the order is a decision rather than an accident. Pinned
+    /// over the satanic values — the domain boundaries and the
+    /// flip-detector patterns — because a limb swap, a truncation or an
+    /// endianness mistake maps one pattern toward another and must fail
+    /// here rather than at a boot on a wide coordinate.
+    #[test]
+    fn the_words_compose_the_big_endian_u32_limbs() {
+        // Domain max: all sixteen limbs ones.
+        assert_eq!(
+            system_from_words(0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF),
+            u128::MAX
+        );
+        // The sign-extension pair: the MSB set, and its +1 neighbour.
+        assert_eq!(
+            system_from_words(0x8000_0000, 0, 0, 0),
+            0x8000_0000_0000_0000_0000_0000_0000_0000
+        );
+        assert_eq!(
+            system_from_words(0x8000_0000, 0, 0, 1),
+            0x8000_0000_0000_0000_0000_0000_0000_0001
+        );
+        // DEADBEEF x4 and the alternating pair: a swap maps one toward
+        // the other and fails the byte-exact expectation.
+        assert_eq!(
+            cluster_from_words(0xDEAD_BEEF, 0xDEAD_BEEF, 0xDEAD_BEEF, 0xDEAD_BEEF),
+            0xDEAD_BEEF_DEAD_BEEF_DEAD_BEEF_DEAD_BEEF
+        );
+        assert_eq!(
+            cluster_from_words(0xAAAA_AAAA, 0xAAAA_AAAA, 0xAAAA_AAAA, 0xAAAA_AAAA),
+            0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA
+        );
+        assert_eq!(
+            system_from_words(0x5555_5555, 0x5555_5555, 0x5555_5555, 0x5555_5555),
+            0x5555_5555_5555_5555_5555_5555_5555_5555
+        );
+        // The domain min and one.
+        assert_eq!(system_from_words(0, 0, 0, 1), 1);
+        // Distinct limbs: each word lands in its own quarter of the u128,
+        // so any reorder is a different value, not a silent pass.
+        assert_eq!(
+            cluster_from_words(0x0102_0304, 0x0506_0708, 0x090a_0b0c, 0x0d0e_0f10),
+            0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10
         );
     }
 }

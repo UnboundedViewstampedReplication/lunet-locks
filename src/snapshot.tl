@@ -38,7 +38,7 @@
 
 local record SnapshotMember
     id: integer
-    system: integer
+    system: string
     identity: string
     weight: integer
     endpoint: string
@@ -64,13 +64,12 @@ local config = require("config")
 local word_codec = require("word_codec")
 
 local function valid_member(
-    id: integer, system: integer, identity: string, weight: integer, endpoint: string
+    id: integer, system: string, identity: string, weight: integer, endpoint: string
 ): boolean
     if
         id < 1
         or id > MAX_U32
-        or system < 1
-        or system > MAX_U16
+        or not cluster_config.identity_valid(system)
         or not cluster_config.identity_valid(identity)
         or weight < 0
         or weight > MAX_U32
@@ -141,7 +140,7 @@ local function encode_response(snap: Snapshot): string
         assert(#member.endpoint <= MAX_U16, "snapshot: endpoint too long")
         encoded = encoded
             .. word_codec.u32_bytes(member.id)
-            .. word_codec.u16_bytes(member.system)
+            .. cluster_config.identity_bytes(member.system)
             .. cluster_config.identity_bytes(member.identity)
             .. word_codec.u32_bytes(member.weight)
             .. word_codec.u16_bytes(#member.endpoint)
@@ -167,17 +166,19 @@ local function decode_response(payload: string): (boolean, Snapshot)
     local cursor = 16
     local previous = -1
     for _ = 1, count do
-        if #payload < cursor + 4 + 2 + 16 + 4 + 2 then
+        if #payload < cursor + 4 + 16 + 16 + 4 + 2 then
             return false, nothing
         end
         local id = word_codec.parse_u32(payload:sub(cursor, cursor + 3))
-        local system = word_codec.parse_u16(payload:sub(cursor + 4, cursor + 5))
-        local identity = cluster_config.identity_text(
-            payload:sub(cursor + 6, cursor + 21)
+        local system = cluster_config.identity_text(
+            payload:sub(cursor + 4, cursor + 19)
         )
-        local weight = word_codec.parse_u32(payload:sub(cursor + 22, cursor + 25))
-        local endpoint_len = word_codec.parse_u16(payload:sub(cursor + 26, cursor + 27))
-        local endpoint_start = cursor + 28
+        local identity = cluster_config.identity_text(
+            payload:sub(cursor + 20, cursor + 35)
+        )
+        local weight = word_codec.parse_u32(payload:sub(cursor + 36, cursor + 39))
+        local endpoint_len = word_codec.parse_u16(payload:sub(cursor + 40, cursor + 41))
+        local endpoint_start = cursor + 42
         if #payload < endpoint_start - 1 + endpoint_len then
             return false, nothing
         end
@@ -364,7 +365,7 @@ local function apply_change(
     members: {SnapshotMember},
     action: string,
     id: integer,
-    system: integer,
+    system: string,
     identity: string,
     endpoint: string
 ): (boolean, {SnapshotMember})
@@ -469,9 +470,9 @@ local function encode_sidecar(snap: Snapshot): string
         table.insert(
             lines,
             string.format(
-                '{"id":%d,"system":%d,"identity":%s,"weight":%d,"endpoint":%s}',
+                '{"id":%d,"system":%s,"identity":%s,"weight":%d,"endpoint":%s}',
                 member.id,
-                member.system,
+                string.format("%q", member.system),
                 string.format("%q", member.identity),
                 member.weight,
                 string.format("%q", member.endpoint)
@@ -483,7 +484,7 @@ end
 
 local function parse_sidecar_member(line: string, line_no: integer): SnapshotMember
     local id_text = line:match('"id"%s*:%s*(%d+)')
-    local system_text = line:match('"system"%s*:%s*(%d+)')
+    local system_text = line:match('"system"%s*:%s*"([0-9]+)"')
     local identity_text = line:match('"identity"%s*:%s*"([^"]*)"')
     local weight_text = line:match('"weight"%s*:%s*(%d+)')
     local endpoint_text = line:match('"endpoint"%s*:%s*"([^"]*)"')
@@ -495,10 +496,10 @@ local function parse_sidecar_member(line: string, line_no: integer): SnapshotMem
             and endpoint_text ~= nil,
         "snapshot: sidecar line "
             .. tostring(line_no)
-            .. ' must be {"id":N,"system":N,"identity":"N","weight":N,"endpoint":"host:port"}'
+            .. ' must be {"id":N,"system":"N","identity":"N","weight":N,"endpoint":"host:port"}'
     )
     local id = tonumber(id_text) as integer
-    local system = tonumber(system_text) as integer
+    local system = system_text
     local weight = tonumber(weight_text) as integer
     assert(
         valid_member(id, system, identity_text, weight, endpoint_text),

@@ -877,7 +877,7 @@ local function main(options: Options)
     local function handle_admin(
         action: string,
         id: integer,
-        system: integer,
+        system: string,
         identity: string,
         name: string,
         endpoint: string

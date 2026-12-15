@@ -17,8 +17,21 @@ use vrr::ids::Slot;
 use vrr::lifecycle::{CopyState, Marker, SuperblockCopies};
 
 const CLUSTER: u128 = 0;
-const SYSTEM: u16 = 1;
-const MEMBERS: &str = concat!("1:1:1:a", "\0", "2:2:2:b", "\0", "3:3:3:c");
+/// The full-width host coordinate: the sign-extension pair's high-bit
+/// value, so the widened marker seat's every byte is load-bearing
+/// through the whole startup contract.
+const SYSTEM: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0001;
+// The own member's system seat rides at the suite's full-width SYSTEM
+// constant (high-bit + 1): every marker the node writes on its own boot
+// path carries the widened host coordinate, and the suite's direct marker
+// writes against the node's record must name the same value.
+const MEMBERS: &str = concat!(
+    "1:1:170141183460469231731687303715884105729:a",
+    "\0",
+    "2:2:2:b",
+    "\0",
+    "3:3:3:c"
+);
 
 /// The suite's staging-write tape: every `create_new_*` call the
 /// forwarding disk stages lands here, in arrival order.
