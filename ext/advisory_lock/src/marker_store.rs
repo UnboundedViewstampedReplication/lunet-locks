@@ -26,17 +26,20 @@ use tbio::marker;
 
 /// The durable marker coordinates, independent of the platform backend.
 /// Both seats at full identity width: the cluster names the cluster and
-/// the system names the host, matching the widened wire (`HostId` is
-/// `NonZeroU128`-backed) and the vendored marker record's `u128` seats.
+/// the host identifier names the host, matching the wire (`HostId` is
+/// `NonZeroU128`-backed) and the marker record's `u128` seats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkerConfig {
     cluster: u128,
-    system: u128,
+    host_identifier: u128,
 }
 
 impl MarkerConfig {
-    pub(crate) const fn new(cluster: u128, system: u128) -> Self {
-        Self { cluster, system }
+    pub(crate) const fn new(cluster: u128, host_identifier: u128) -> Self {
+        Self {
+            cluster,
+            host_identifier,
+        }
     }
 
     pub(crate) const fn cluster_number(self) -> u128 {
@@ -44,7 +47,7 @@ impl MarkerConfig {
     }
 
     pub(crate) const fn host_identifier(self) -> u128 {
-        self.system
+        self.host_identifier
     }
 }
 

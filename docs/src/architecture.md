@@ -1,7 +1,7 @@
 # Architecture and operations
 
 This service is an advisory-lock application built on
-[`uvr-core`](https://github.com/lua-lunet/uvr-core) (package `vrr-core`),
+[`uvr-core`](https://github.com/UnboundedViewstampedReplication/uvr-core) (package `vrr-core`),
 a sans-IO Viewstamped-Replication-Revisited core. The core is one total
 function, `tick + message + state -> state + list(messages)`; the host owns
 time, transport, storage, packetization, threading, and naming. The service
@@ -48,7 +48,7 @@ descriptor. Each descriptor line is one flattened JSON object
 Each entry's `id` is that replica's transport/address id: an
 admin-assigned, sparse, never-recycled u32 naming the descriptor's
 addressing row, never the protocol identity. `system` is the
-sysadmin-assigned non-zero u16 host identifier, checked against the
+sysadmin-assigned non-zero 128-bit host identifier, checked against the
 marker on every boot; `identity` is the genesis life's non-zero 128-bit
 protocol identity in canonical decimal-string form, shared identically by
 every replica's descriptor — a recycled transport id, host identifier,
@@ -502,7 +502,7 @@ Clients keep a stable `client_id`, use increasing `request_num` values,
 retain only one outstanding request, and retry the exact same envelope. See
 [the client protocol](client-protocol.md) for request, reply, and
 membership-administration semantics and
-[uvr-core](https://github.com/lua-lunet/uvr-core) for all replication
+[uvr-core](https://github.com/UnboundedViewstampedReplication/uvr-core) for all replication
 mechanics and safety proofs.
 
 ## Let it crash

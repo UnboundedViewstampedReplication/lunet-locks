@@ -675,8 +675,10 @@ end
 -- The graceful stop, run ON the reference runtime's teardown machinery:
 -- the on_stop hook is the trigger, this FFI call is the implementation
 -- (the uVR termination obligations host-side). The wire closes BEFORE
--- any marker write, then the `stopped` marker, the sink drain to
--- quiescence, and the `flushed` marker, in the contract's §2 write order.
+-- any marker write, then the five writes land in order: the Stopping
+-- round, the view record, the sink drain to quiescence, the state tick
+-- and flush, and the Stopped round (the architecture doc's "Time,
+-- reincarnation, and durability" section states the order).
 -- Synchronous and idempotent: a second call reports OK without
 -- rewriting anything.
 function Node:stop(): boolean
