@@ -25,10 +25,10 @@ end
 -- from boot; the live transition itself is driven by the admin verbs.
 local CLUSTER_JSONL = table.concat(
     {
-        '{"id":6619137,"system":101,"identity":"340282366920938463463374607431768211355","name":"n1","host":"127.0.0.1","port":27101,"genesis":true}',
-        '{"id":13238273,"system":202,"identity":"340282366920938463463374607431768211254","name":"n2","host":"127.0.0.1","port":27102,"genesis":true}',
-        '{"id":19857409,"system":303,"identity":"340282366920938463463374607431768211153","name":"n3","host":"127.0.0.1","port":27103,"genesis":true}',
-        '{"id":26476545,"system":404,"identity":"340282366920938463463374607431768211052","name":"n4","host":"127.0.0.1","port":27104,"genesis":false}',
+        '{"id":6619137,"system":"101","identity":"340282366920938463463374607431768211355","name":"n1","host":"127.0.0.1","port":27101,"genesis":true}',
+        '{"id":13238273,"system":"202","identity":"340282366920938463463374607431768211254","name":"n2","host":"127.0.0.1","port":27102,"genesis":true}',
+        '{"id":19857409,"system":"303","identity":"340282366920938463463374607431768211153","name":"n3","host":"127.0.0.1","port":27103,"genesis":true}',
+        '{"id":26476545,"system":"404","identity":"340282366920938463463374607431768211052","name":"n4","host":"127.0.0.1","port":27104,"genesis":false}',
     },
     "\n"
 ) .. "\n"
@@ -629,7 +629,7 @@ function M.main(root: string, _argv: {string}): integer
             work,
             28101,
             "join",
-            '{"action":"join","message_id":"%s","id":26476545,"system":404,"identity":"340282366920938463463374607431768211052","name":"n4","endpoint":"127.0.0.1:27104"}',
+            '{"action":"join","message_id":"%s","id":26476545,"system":"404","identity":"340282366920938463463374607431768211052","name":"n4","endpoint":"127.0.0.1:27104"}',
             "a"
         )
         local _join_ok = join_ok -- observational stage; the stream is the record
