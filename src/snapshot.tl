@@ -249,6 +249,21 @@ local function member_weight(members: {SnapshotMember}, id: integer): integer
     return -1
 end
 
+-- The member's system as the membership model carries it. Non-join admin
+-- verbs carry no system on the wire: the target's system is resolved from
+-- the model here, the same facts every adopted and disseminated snapshot
+-- preserves. An id the model does not know yields "" and the adapter's
+-- reconfigure gate refuses the verb at the drive, exactly like a member
+-- the configuration does not know.
+local function member_system(members: {SnapshotMember}, id: integer): string
+    for _, member in ipairs(members) do
+        if member.id == id then
+            return member.system
+        end
+    end
+    return ""
+end
+
 -- The weighted majority the deployment's configurations vote with
 -- (`WeightedMajority`): the threshold is half the total weight plus one,
 -- and the sum runs over the responders whose snapshots agree. A weight-0
@@ -564,6 +579,7 @@ return {
     newer = newer,
     agreeing = agreeing,
     member_weight = member_weight,
+    member_system = member_system,
     quorum_reached = quorum_reached,
     voting_members = voting_members,
     crosses_the_floor = crosses_the_floor,

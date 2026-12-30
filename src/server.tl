@@ -885,6 +885,17 @@ local function main(options: Options)
         name: string,
         endpoint: string
     ): (boolean, string)
+        -- Non-join verbs carry no system on the wire (the grammar's join
+        -- is the only verb the client names the system on): the target's
+        -- system resolves from the up-to-date membership model, whose
+        -- rows carried a system from the descriptor forward and which
+        -- every disseminated and adopted snapshot preserves. A target the
+        -- model does not know resolves to "" and the adapter's reconfigure
+        -- gate refuses the verb at the drive, reported like every core
+        -- refusal -- nothing entered the log.
+        if action ~= "join" then
+            system = snapshot.member_system(model_members, id)
+        end
         -- The admission floor, before anything moves: no addressing row,
         -- no adapter drive, nothing in the log. The refusal settles in
         -- the dedup cache like every driven outcome, so duplicates

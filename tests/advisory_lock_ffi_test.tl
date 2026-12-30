@@ -321,4 +321,85 @@ tested.test(
     end
 )
 
+-- The system resolution's drive against the real cdylib: a non-join verb
+-- carries no system on the wire; the membership model resolves it; and the
+-- resolved system is what crosses the adapter's reconfigure gate. The
+-- wire's empty system is the regression signature: a drive without the
+-- resolution raises at the gate before the core is ever reached, while a
+-- drive with the model-resolved system clears the gate (whatever the
+-- fresh node's own state answers, it is never the system gate).
+tested.test(
+    "a non-join verb's system resolves from the membership model, not the wire",
+    function()
+        local admin = require("admin")
+        local snapshot = require("snapshot")
+        local verb_valid, verb = admin.decode_verb(
+            '{"action":"increment","message_id":"00000000-0000-0000-0000-000000000009","id":2}'
+        )
+        tested.assert(
+            {
+                given = "a non-join verb's strict decode",
+                should = "carry no system on the wire: the join is the only verb that names it",
+                expected = "true:",
+                actual = tostring(verb_valid) .. ":" .. verb.system,
+            }
+        )
+        local model = snapshot.descriptor_model(members())
+        local system = snapshot.member_system(model.members, 2)
+        tested.assert(
+            {
+                given = "the membership model's own row for the verb's target",
+                should = "resolve the system the snapshots disseminate, a valid identity",
+                expected = members()[2].system .. ":true",
+                actual = system
+                    .. ":"
+                    .. tostring(cluster_config.identity_valid(system)),
+            }
+        )
+        local node = advisory_lock.new(
+            members(), "a", "0", scratch_state("system-resolution"), "", 0
+        )
+        local gate_hit, gate_text = pcall(
+            function(): any
+                local driven, proposed = node:reconfigure("increment", 2, "", "")
+                return tostring(driven) .. ":" .. tostring(proposed)
+            end
+        )
+        local crossed, crossed_text = pcall(
+            function(): any
+                local driven, proposed = node:reconfigure("increment", 2, system, "")
+                return tostring(driven) .. ":" .. tostring(proposed)
+            end
+        )
+        node:stop()
+        -- The empty system's drive raises at the gate before the core is
+        -- ever reached; the model-resolved system's drive clears the gate,
+        -- so whatever its fresh node answers, the answer is never a raise
+        -- naming the system gate.
+        tested.assert(
+            {
+                given = "a drive with the wire's empty system",
+                should = "raise at the reconfigure gate: identity_valid refuses it before the core",
+                expected = "false:true",
+                actual = tostring(gate_hit)
+                    .. ":"
+                    .. tostring(
+                        tostring(gate_text):match("reconfigure system") ~= nil
+                    ),
+            }
+        )
+        tested.assert(
+            {
+                given = "a drive with the model-resolved system",
+                should = "clear the reconfigure gate: the fresh node's answer is an outcome, never the gate's raise",
+                expected = "true",
+                actual = tostring(
+                    crossed
+                        and tostring(crossed_text):match("reconfigure system") == nil
+                ),
+            }
+        )
+    end
+)
+
 return tested

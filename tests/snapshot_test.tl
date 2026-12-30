@@ -231,4 +231,55 @@ tested.test(
     end
 )
 
+tested.test(
+    "the model resolves a member's system for the verbs that carry none on the wire",
+    function()
+        local cluster_config = require("cluster_config")
+        local snapshot = require("snapshot")
+        local Member = snapshot.SnapshotMember
+        local function member(id: integer, weight: integer): Member
+            return {
+                id = id,
+                system = tostring(100 * id),
+                identity = tostring(id),
+                weight = weight,
+                endpoint = "127.0.0.1:" .. tostring(7000 + id),
+            }
+        end
+        local model: {Member} = {member(2, 1), member(3, 1), member(9, 0)}
+        tested.assert(
+            {
+                given = "a voting member's id and a learner's id in the model",
+                should = "resolve both systems verbatim, the facts the snapshots disseminate",
+                expected = "200:900",
+                actual = snapshot.member_system(model, 2)
+                    .. ":"
+                    .. snapshot.member_system(model, 9),
+            }
+        )
+        tested.assert(
+            {
+                given = "an id the model does not know, and an empty model",
+                should = "resolve the empty system the adapter's gate refuses",
+                expected = ":",
+                actual = snapshot.member_system(model, 5)
+                    .. ":"
+                    .. snapshot.member_system({}, 1),
+            }
+        )
+        tested.assert(
+            {
+                given = "the model-resolved system of a real target",
+                should = "be a valid identity: the resolved system crosses the reconfigure gate",
+                expected = "true:true",
+                actual = tostring(snapshot.member_system(model, 3) == "300")
+                    .. ":"
+                    .. tostring(
+                        cluster_config.identity_valid(snapshot.member_system(model, 3))
+                    ),
+            }
+        )
+    end
+)
+
 return tested
