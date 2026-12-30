@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
-vrr = { package = "uvr-core", git = "https://github.com/lua-lunet/uvr-core.git", rev = "b0657fd1733dd288b929e3548649f0b4bda77819", features = ["serde"] }
+vrr = { package = "uvr-core", git = "https://github.com/lua-lunet/uvr-core.git", rev = "ac171f2d0375f2523850b50981eddfdc93940c60", features = ["serde"] }
 # The `lunet_locks_nuke` admin tool's argument parsing (the operator
 # review gate's flags). Library code depends on none of it; the
 # dependency exists for the bin.

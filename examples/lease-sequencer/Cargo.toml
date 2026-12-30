@@ -18,7 +18,7 @@ lunet-advisory-lock = { path = "../../ext/advisory_lock" }
 # The vendored TigerBeetle AOF: the standby's commit/heartbeat
 # stream rides the real TB-format write-behind log through its Zig C ABI.
 tbio-core = { path = "../../ext/tbio-core" }
-vrr = { package = "uvr-core", git = "https://github.com/lua-lunet/uvr-core.git", rev = "b0657fd1733dd288b929e3548649f0b4bda77819" }
+vrr = { package = "uvr-core", git = "https://github.com/lua-lunet/uvr-core.git", rev = "ac171f2d0375f2523850b50981eddfdc93940c60" }
 serde_json = "1"
 # The run-state snapshot archives (the snapshot rule): the check tool
 # reads `snapshot_run.lua`'s gzip tars transparently next to raw run dirs.
