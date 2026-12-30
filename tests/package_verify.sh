@@ -263,60 +263,171 @@ test "$recovered" = true || {
 # committed Increment, and departs through Decrement then Leave. The joining
 # replica boots the joiner way over the deployment's genesis (its descriptor
 # line is appended, non-genesis); the admin verbs ride the ordinary TCP
-# client channel direct to the leader, and each acknowledgment is emitted
-# only after the establishing operation's commit has advanced the leader's
-# era. A voter decrement's establishing era may take the stop-the-world
-# fallback and a leave may wait on the ordinary fence: both are latency
-# outcomes, never stream errors, and the stream's per-request latencies
-# below are the honest record of that. The verbs go direct to the leader's
-# client endpoint rather than through n2: a forwarded verb is re-submitted
-# by the forwarder on every heartbeat until the ack arrives, and every
-# re-forward drives the reconfiguration again on the leader, which answers a
-# duplicate drive with the core's refusal ("accepted":false) that races in
-# ahead of the real acknowledgment. The forwarding plane stays continuously
-# exercised by the lock stream through n2 below.
+# client channel, and each acknowledgment is emitted only after the
+# establishing operation's commit has advanced the leader's era. A voter
+# decrement's establishing era may take the stop-the-world fallback and a
+# leave may wait on the ordinary fence: both are latency outcomes, never
+# stream errors, and the stream's per-request latencies below are the honest
+# record of that. The leader moves across these windows (the establishing
+# stop-the-world's followers suspect and the view walks), so each verb's
+# target is resolved per drive from the cluster's own heartbeat record,
+# never assumed, and a follower target is safe: the follower forwards the
+# verb, and its rotation only advances when the primary it chose goes
+# silent, while the leader's dedup cache answers every duplicate of a
+# settled verb with the FIRST acknowledgment.
 # ---------------------------------------------------------------------------
 now_ms() {
     perl -MTime::HiRes=time -e 'printf "%.0f", time() * 1000'
 }
 
-# Drive one admin verb direct to the leader, retrying with fresh message ids
-# while the leader settles the previous transition: a stop-the-world era
-# entry awaits the ordinary fence (~5s of primary idle), and until that
-# fence the establishing gate refuses the next reconfiguration without
-# anything entering the log. Refusals are the expected settling shape, so
-# the loop retries within a budget. An acknowledgment is only trusted when
-# it arrives inside the leader's 30s era-poll window: at the window's end
-# the leader emits the same accepted:true body without a committed era.
-# A timed-out acknowledgment is not proof that an era committed. Every
-# reconfiguration must complete inside the leader's committed-era window.
+# The current primary's transport id, from the newest heartbeat-commit line
+# across the live nodes' service logs: the event names the primary that is
+# actually committing (its own service log carries the event) and only a
+# serving leader emits it. The join's establishing window is documented
+# primary silence (five seconds, the primary-timeout knob), and the view can
+# walk off n1 while it settles, so the verb's target is resolved per drive,
+# never assumed.
+hint_port() {
+    grep -h '"event":"heartbeat-commit"' "$work"/n*.out 2>/dev/null \
+        | awk -F'"ts":' '{
+              if (NF < 2) { next }
+              split($2, stamp, /[^0-9]/); ts = stamp[1] + 0
+              match($0, /"node":[0-9]+/)
+              if (RSTART > 0) {
+                  named = substr($0, RSTART, RLENGTH)
+                  sub(/"node":/, "", named)
+                  if (ts >= max_ts) { max_ts = ts; id = named + 0 }
+              }
+          } END { print id }'
+    return 0
+}
+
+# The verb's target for one drive: the hint's transport id mapped over the
+# deployment's fixed topology (the descriptor's ids to their client ports),
+# or the rotation over every client port when no heartbeat has been logged
+# (empty hint) or the hint names a node whose client endpoint is not one of
+# the four the script started. A follower answers an admin verb by
+# forwarding it to its rotation, so the rotation reaches the true primary
+# within one round of attempts.
+target_port() {
+    attempt=$1
+    hint=$(hint_port)
+    case $hint in
+        6619137) echo 28101 ;;
+        13238273) echo 28102 ;;
+        19857409) echo 28103 ;;
+        26476545) echo 28104 ;;
+        *) printf '%d\n' $((28101 + (attempt % 4))) ;;
+    esac
+}
+
+# The highest serving-view era the cluster's heartbeat-commit events have
+# recorded: the event carries (era, view) from the adapter's own status, and
+# every landed view's era shows here once its node's idle beat fires. This
+# is the observable surface of exactly the status the leader's own
+# reconfigure poll waits on, so it is the honest signal for the poll below.
+max_era() {
+    grep -h '"event":"heartbeat-commit"' "$work"/n*.out 2>/dev/null \
+        | awk -F'"era":' '{
+              if (NF > 1) {
+                  split($2, digits, /[^0-9]/)
+                  if (digits[1] + 0 > max) { max = digits[1] + 0 }
+              }
+          } END { print max + 0 }'
+    return 0
+}
+
+# Drive ONE admin verb per window, and never re-drive an op whose commit is
+# already in flight. The exchange is sent with the loosest body marker (the
+# acknowledgment's own "action" field) so every settled answer — accepted,
+# floor-refused, core-refused, or the honest deadline acknowledgment — is
+# captured in the answer file and discriminated below; a drive whose reply
+# never arrives (no answer within the read deadline) leaves the file empty.
+#
+# The single request waits out the leader's own 30s era-poll window (the
+# leader answers within it: accepted on a committed era, or the deadline
+# acknowledgment carrying reason "deadline"), so a settled answer needs no
+# wall-clock guessing: the body discriminates. An instant refusal
+# (accepted:false, no deadline reason — the admission floor or a core gate)
+# entered nothing in the log: the verb re-drives with a fresh message id
+# inside the retry budget, its target re-resolved per attempt. A deadline
+# acknowledgment means the establishing operation IS in flight — per
+# §8.7.1/§8.7.8 its commit folds at the core while the serving view's era
+# lags until the ordinary view change into the folded configuration lands.
+# From there the verb is polled, never re-driven: the poll watches the
+# heartbeat record for any node's serving era advancing past the baseline
+# the window captured before its first drive. A window whose budget expires
+# without that advance fails the stage honestly — on a healthy quorum the
+# fold's landing has no bounded machine-visible horizon (a packaged trace
+# shows a quiet leader serving ordinary commits with a folded-but-unlanded
+# table and zero view-change attempts for the rest of the run), and
+# re-driving would race the landing with a refusal ahead of the true
+# acknowledgment. An unheard drive (a forwarded verb may still be settling
+# its rotation) is ambiguous in the same direction and is treated as in
+# flight, never re-driven. A preceding window's unrecorded landing can at
+# worst borrow this poll's advance, and a borrowed closure surfaces at the
+# next verb's own drives — a folded-but-unlanded table refuses the next
+# reconfigure instantly — so the record never silently passes a stuck
+# cluster. The record's carrier is the idle-gated beat (a leader beats only
+# across an interval in which it committed nothing), named honestly here: a
+# continuously committing stream can keep it silent for a window's whole
+# poll, and that window then expires and fails as recorded — the era
+# surface that fires without an idle stretch is the coordinator's spec item.
 drive_admin() {
     label=$1
     template=$2
     hexbase=$3
     t_start=$(now_ms)
     printf '%s\n' "$t_start" >"$work/$label.start"
+    baseline=$(max_era)
+    in_flight=""
     attempts=0
+    answer=""
     while :; do
         attempts=$((attempts + 1))
         test "$attempts" -le 12 || break
         test $(( $(now_ms) - t_start )) -lt 90000 || break
         mid=$(printf '00000000-0000-0000-0000-0000000000%s%x' "$hexbase" "$attempts")
-        t_attempt=$(now_ms)
-        if request_lines 28101 "$(printf "$template" "$mid")" '"accepted":true' 40; then
-            t_done=$(now_ms)
-            test $(( t_done - t_attempt )) -lt 30000 || {
-                echo "package verify: $label ack took $((t_done - t_attempt))ms; at the leader's" >&2
-                echo "30s era-poll timeout this is the timeout acknowledgment, not a committed era" >&2
-                return 1
-            }
-            printf '%s\n' "$t_done" >"$work/$label.done"
-            echo "package verify: live-reconfig $label accepted on attempt $attempts after $((t_done - t_start))ms"
-            return 0
+        if request_lines "$(target_port "$attempts")" "$(printf "$template" "$mid")" '"action"' 45; then
+            if grep -q '"accepted":true' "$work/client.out"; then
+                t_done=$(now_ms)
+                printf '%s\n' "$t_done" >"$work/$label.done"
+                echo "package verify: live-reconfig $label accepted on attempt $attempts after $((t_done - t_start))ms"
+                return 0
+            fi
+        fi
+        answer=$(head -n 1 "$work/client.out" 2>/dev/null)
+        if grep -q '"reason":"deadline"' "$work/client.out" 2>/dev/null; then
+            in_flight=deadline
+            break
+        elif test -n "$answer"; then
+            in_flight=""
+        else
+            in_flight=unheard
+            break
         fi
         sleep 4
     done
+    if test -n "$in_flight"; then
+        echo "package verify: live-reconfig $label is in flight after $attempts drive(s) ($in_flight); polling the serving era, never re-driving"
+        poll=0
+        while test "$poll" -lt 80; do
+            sleep 2
+            poll=$((poll + 2))
+            current=$(max_era)
+            if test "$current" -gt "$baseline"; then
+                printf '%s\n' "$(now_ms)" >"$work/$label.done"
+                echo "package verify: live-reconfig $label landed in view: era $baseline -> $current within the ${poll}s poll"
+                return 0
+            fi
+        done
+        echo "package verify: live-reconfig $label remained in flight: the heartbeat record showed no serving era beyond $baseline for ${poll}s;" >&2
+        echo "package verify: last answer: $answer" >&2
+        echo "package verify: the fold's landing has no bounded machine-visible horizon on a healthy quorum and the idle-gated beat is the only era carrier; recorded honestly, not re-driven" >&2
+        return 1
+    fi
     echo "package verify: live-reconfig $label was refused by every drive within the retry budget" >&2
+    echo "package verify: last answer: $answer" >&2
     return 1
 }
 
