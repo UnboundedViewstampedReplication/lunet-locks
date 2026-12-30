@@ -17,22 +17,19 @@ const SLOT: usize = 8;
 fn system_entry(op: &SystemOperation) -> LogEntry {
     LogEntry {
         slot: Slot(8),
-        era: Era(3),
+        era: Era::new(3),
         payload: Payload::System(op.clone()),
     }
 }
 
 fn ballot() -> Ballot {
-    Ballot {
-        era: Era(3),
-        view: View(7),
-    }
+    Ballot::from_parts(Era::new(3), View::new(7))
 }
 
 fn operation_entry(payload_len: usize) -> LogEntry {
     LogEntry {
         slot: Slot(7),
-        era: Era(3),
+        era: Era::new(3),
         payload: Payload::Operation {
             id: OperationId {
                 msb: 0x7665_6374_0000_0001,
@@ -169,10 +166,7 @@ fn do_view_change_roundtrips_at_its_exact_length() {
             slot: Slot(9),
         },
         body: Body::DoViewChange {
-            retained: Ballot {
-                era: Era(2),
-                view: View(6),
-            },
+            retained: Ballot::from_parts(Era::new(2), View::new(6)),
             accepted: Slot(9),
             committed: Slot(6),
             suffix,

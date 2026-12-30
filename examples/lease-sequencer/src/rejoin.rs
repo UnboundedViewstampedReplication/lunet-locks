@@ -41,10 +41,7 @@ pub fn gossip_datagram(era: u32, view: u32) -> Vec<u8> {
     let message = Message {
         header: Header {
             tag: Tag::GossipRequest,
-            view: Ballot {
-                era: Era(era),
-                view: View(view),
-            },
+            view: Ballot::from_parts(Era::new(era), View::new(view)),
             slot: Slot::NONE,
         },
         body: Body::GossipRequest {

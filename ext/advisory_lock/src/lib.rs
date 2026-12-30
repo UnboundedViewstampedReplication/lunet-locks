@@ -16,6 +16,7 @@ pub mod flight_header;
 pub mod info;
 pub mod journal;
 pub mod locks;
+pub mod locks_service;
 mod marker_store;
 pub mod recovery_flush;
 pub mod spi;

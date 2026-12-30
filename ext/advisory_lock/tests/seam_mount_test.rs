@@ -191,7 +191,7 @@ fn marker_word(marker: Marker) -> &'static str {
     match marker {
         Marker::Stopping => "stopping",
         Marker::Stopped => "stopped",
-        Marker::Restarting => "restarting",
+        Marker::Resuming => "resuming",
         Marker::Joining => "joining",
     }
 }
@@ -200,7 +200,7 @@ fn marker_from_word(word: &str) -> Option<Marker> {
     match word {
         "stopping" => Some(Marker::Stopping),
         "stopped" => Some(Marker::Stopped),
-        "restarting" => Some(Marker::Restarting),
+        "resuming" => Some(Marker::Resuming),
         "joining" => Some(Marker::Joining),
         _ => None,
     }

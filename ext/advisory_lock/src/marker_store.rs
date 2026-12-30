@@ -104,14 +104,14 @@ impl WindowsMarkerState {
     }
 }
 
-/// The single-record code an engine marker writes: Restarting and Joining
+/// The single-record code an engine marker writes: Resuming and Joining
 /// both write unflushed, Stopping writes stopped, Stopped writes flushed.
 impl From<Marker> for WindowsMarkerState {
     fn from(marker: Marker) -> Self {
         match marker {
             Marker::Stopping => Self::Stopped,
             Marker::Stopped => Self::Flushed,
-            Marker::Restarting | Marker::Joining => Self::Unflushed,
+            Marker::Resuming | Marker::Joining => Self::Unflushed,
         }
     }
 }
@@ -217,7 +217,7 @@ fn marker_word(marker: Marker) -> &'static str {
     match marker {
         Marker::Stopping => "stopping",
         Marker::Stopped => "stopped",
-        Marker::Restarting => "restarting",
+        Marker::Resuming => "resuming",
         Marker::Joining => "joining",
     }
 }
@@ -226,7 +226,7 @@ fn marker_word(marker: Marker) -> &'static str {
 #[cfg(unix)]
 fn word_marker(word: &str) -> Option<Marker> {
     match word {
-        "joining" | "restarting" => Some(Marker::Joining),
+        "joining" | "resuming" => Some(Marker::Joining),
         "stopping" => Some(Marker::Stopping),
         "stopped" => Some(Marker::Stopped),
         _ => None,
@@ -747,7 +747,7 @@ fn marker_word_for_log(marker: Marker) -> &'static str {
     match marker {
         Marker::Stopping => "Stopping",
         Marker::Stopped => "Stopped",
-        Marker::Restarting => "Restarting",
+        Marker::Resuming => "Resuming",
         Marker::Joining => "Joining",
     }
 }
@@ -762,7 +762,7 @@ mod codec_tests {
         for (marker, zig) in [
             (Marker::Stopping, tbio::marker::MarkerState::Stopped),
             (Marker::Stopped, tbio::marker::MarkerState::Flushed),
-            (Marker::Restarting, tbio::marker::MarkerState::Unflushed),
+            (Marker::Resuming, tbio::marker::MarkerState::Unflushed),
             (Marker::Joining, tbio::marker::MarkerState::Unflushed),
         ] {
             assert_eq!(
@@ -792,7 +792,7 @@ mod codec_tests {
         for (marker, state) in [
             (Marker::Stopping, WindowsMarkerState::Stopped),
             (Marker::Stopped, WindowsMarkerState::Flushed),
-            (Marker::Restarting, WindowsMarkerState::Unflushed),
+            (Marker::Resuming, WindowsMarkerState::Unflushed),
             (Marker::Joining, WindowsMarkerState::Unflushed),
         ] {
             let encoded = encode_windows_marker(config, identity, marker);
@@ -919,7 +919,7 @@ mod windows_tests {
         for marker in [
             Marker::Stopping,
             Marker::Stopped,
-            Marker::Restarting,
+            Marker::Resuming,
             Marker::Joining,
         ] {
             LifecycleStore::commit(&mut store, &uniform(identity, marker)).unwrap();

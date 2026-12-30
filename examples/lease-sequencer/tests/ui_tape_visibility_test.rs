@@ -246,7 +246,7 @@ fn wire_record(ns: u64, request: &Request, op: OperationId) -> Vec<u8> {
     let payload = serde_json::to_vec(request).expect("the request serializes");
     let entry = LogEntry {
         slot: Slot(1),
-        era: Era(1),
+        era: Era::new(1),
         payload: Payload::Operation {
             id: op,
             payload: payload.into_boxed_slice(),
@@ -255,10 +255,7 @@ fn wire_record(ns: u64, request: &Request, op: OperationId) -> Vec<u8> {
     let message = Message {
         header: vrr::wire::Header {
             tag: Tag::Prepare,
-            view: Ballot {
-                era: Era(1),
-                view: View(1),
-            },
+            view: Ballot::from_parts(Era::new(1), View::new(1)),
             slot: Slot(1),
         },
         body: Body::Prepare {

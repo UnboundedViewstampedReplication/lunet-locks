@@ -1,15 +1,15 @@
 //! The lock service: our gateway envelope over the core's machinery
-//! (`vrr::locks`) — the executing node hands its own wallclock as the
+//! (`crate::locks_service`) — the executing node hands its own wallclock as the
 //! core's clock, so `expiry = clock + window` is the leader-stamped
 //! absolute expiry the clients see.
 
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use uuid::Uuid;
-use vrr::locks::{
+use crate::locks_service::{
     ClientId, Lease as CoreLease, Request as CoreRequest, Response as CoreResponse,
     Service as CoreService, StateSnapshot as CoreSnapshot,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// The wire's UUID identity discipline: every id on the wire must be the
 /// canonical hyphenated lowercase rendering; decode refuses every other

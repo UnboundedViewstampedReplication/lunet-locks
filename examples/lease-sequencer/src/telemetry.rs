@@ -7,7 +7,7 @@
 //! Recovering/Joining phase where the weight is not yet known) = ON;
 //! weight > 0 = OFF. 1→0 re-arms it (a trace gap since disarm is fine and
 //! expected). The 1000 ms forced-flush loop runs only while the gate is
-//! active, so a node wedged in Restarting/Joining under a network storm
+//! active, so a node wedged in Resuming/Joining under a network storm
 //! still leaves a trace. Clean stop: a teardown record (marker
 //! `TelemetryStateTransition`, `event=teardown`) is written LAST and the
 //! AOF is flushed unconditionally (SIGTERM/clean path; SIGKILL loses the

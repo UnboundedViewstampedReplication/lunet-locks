@@ -296,7 +296,7 @@ pub fn replay_series(dir: &Path) -> (Vec<LockEvent>, LockState, BridgeMetrics) {
                 .entry(tag_name(message.header.tag).to_string())
                 .or_insert(0) += 1;
             let ballot = &message.header.view;
-            let (era, view) = (ballot.era.0, ballot.view.0);
+            let (era, view) = (ballot.era().get(), ballot.view().get());
             if metrics.max_era.is_none_or(|seen| era > seen) {
                 metrics.max_era = Some(era);
             }

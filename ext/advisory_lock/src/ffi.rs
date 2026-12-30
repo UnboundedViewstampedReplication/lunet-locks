@@ -1,5 +1,5 @@
 //! Host-side FFI adapter between the LuaJIT host and the uVR core
-//! (`Replica<SegmentedLog, WeightedMajority>` under `Stability::Volatile`).
+//! (`Replica<SegmentedBlackboard>` under `Stability::Volatile`).
 //!
 //! # Startup, identity and the clean-stop record
 //!
@@ -53,18 +53,17 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, trace, warn};
-use vrr::configuration::{EraTable, INIT_SLOT, MAX_MEMBERS, SystemOperation, VOID_SLOT};
+use vrr::configuration::{INIT_SLOT, MAX_MEMBERS, OverlapTable, SystemOperation, VOID_SLOT};
 use vrr::effects::{Effect, Stability};
 use vrr::ids::{Ballot, Era, HostId, NodeId, Operation, OperationId, Slot, Tick, View};
-use vrr::journal::{Journal, LogEntry, Payload, SegmentedLog};
+use vrr::journal::{Journal, LogEntry, Payload, SegmentedBlackboard};
 use vrr::lifecycle::{self, BootError, BootOutcome, Bumped, LifecycleStore, Session, Vouched};
 use vrr::message::{Body, Message};
 use vrr::observe::Diagnostic;
 use vrr::progress::Status;
-use vrr::quorum::{WeightedMajority, construct_pivot};
 use vrr::replica::{
-    Input, PersistedProgress, Pivot, PlanRefusal, PublishOutcome, PublishRefusal, Replica,
-    TimedInput, ViewChangeKnobs,
+    Input, PersistedProgress, PlanRefusal, PublishOutcome, PublishRefusal, Replica, TimedInput,
+    ViewChangeKnobs,
 };
 use vrr::timeout::UNFLUSHED_RUNBOOK;
 use vrr::wire::{Pack, Tag, Unpack, UnpackError};
@@ -186,7 +185,7 @@ struct Queued {
     bytes: Vec<u8>,
 }
 
-type Core = Replica<SegmentedLog, WeightedMajority>;
+type Core = Replica<SegmentedBlackboard>;
 
 struct Construction {
     primary_timeout: u64,
@@ -487,8 +486,8 @@ impl Node {
             Input::Peer { from, message } => serde_json::json!({
                 "input": "peer",
                 "from": from.0,
-                "era": message.header.view.era.0,
-                "view": message.header.view.view.0,
+                "era": message.header.view.era().get(),
+                "view": message.header.view.view().get(),
                 "slot": message.header.slot.0,
                 "tag": message.header.tag.name(),
             }),
@@ -508,15 +507,15 @@ impl Node {
                 "revision": revision,
                 "result": format!("{result:?}"),
             }),
-            Input::Reconfigure { op, pivot } => serde_json::json!({
+            Input::Reconfigure { op, pivot, .. } => serde_json::json!({
                 "input": "reconfigure",
                 "op": format!("{op:?}"),
                 "pivot": pivot.is_some(),
             }),
             Input::AdminForceView { target } => serde_json::json!({
                 "input": "force-view",
-                "era": target.era.0,
-                "view": target.view.0,
+                "era": target.era().get(),
+                "view": target.view().get(),
             }),
             Input::Reincarnate { system, old } => {
                 serde_json::json!({
@@ -571,7 +570,7 @@ impl Node {
             );
             self.last_leader = leader;
         }
-        let config_era = self.replica.progress().config().current().era.0;
+        let config_era = self.replica.progress().config().current().era.get();
         invariant!(
             !folded_era_regressed(self.last_config_era, config_era),
             "folded configuration era regressed (previous={}, current={})",
@@ -602,8 +601,8 @@ impl Node {
                         event = "nominate-out",
                         node = self.replica.own().0,
                         to = to.0,
-                        era = header.view.era.0,
-                        view = header.view.view.0,
+                        era = header.view.era().get(),
+                        view = header.view.view().get(),
                         slot = header.slot.0,
                         tag = header.tag.name(),
                         bytes = size,
@@ -612,8 +611,8 @@ impl Node {
                 self.outputs.push_back(Queued {
                     kind: OUTPUT_SEND,
                     to,
-                    era: header.view.era.0,
-                    view: header.view.view.0,
+                    era: header.view.era().get(),
+                    view: header.view.view().get(),
                     slot: header.slot.0,
                     message_id: [0; 16],
                     bytes,
@@ -763,7 +762,7 @@ impl Node {
 
     fn primary_index(&self) -> Option<NodeId> {
         let current = self.replica.progress().current();
-        self.leader_for(current.era.0, current.view.0)
+        self.leader_for(current.era().get(), current.view().get())
     }
 
     fn leader_for(&self, era: u32, view: u32) -> Option<NodeId> {
@@ -771,8 +770,8 @@ impl Node {
             .replica
             .progress()
             .config()
-            .record(vrr::ids::Era(era))?;
-        record.config.primary(vrr::ids::View(view))
+            .record(vrr::ids::Era::new(era))?;
+        record.config.primary(vrr::ids::View::new(view))
     }
 }
 
@@ -1245,8 +1244,8 @@ impl Node {
                 event = "nominate-in",
                 node = self.replica.own().0,
                 from = %from,
-                era = message.header.view.era.0,
-                view = message.header.view.view.0,
+                era = message.header.view.era().get(),
+                view = message.header.view.view().get(),
                 slot = message.header.slot.0,
                 tag = message.header.tag.name(),
                 len = data.len(),
@@ -1255,8 +1254,8 @@ impl Node {
         trace!(
             from = %from,
             len = data.len(),
-            era = message.header.view.era.0,
-            view = message.header.view.view.0,
+            era = message.header.view.era().get(),
+            view = message.header.view.view().get(),
             slot = message.header.slot.0,
             tag = ?message.header.tag,
             "datagram in"
@@ -1267,8 +1266,8 @@ impl Node {
                 event = "payload-gate-refused",
                 node = self.replica.own().0,
                 from = %from,
-                era = message.header.view.era.0,
-                view = message.header.view.view.0,
+                era = message.header.view.era().get(),
+                view = message.header.view.view().get(),
                 slot = message.header.slot.0,
                 "peer-carried payload failed the Service gate; datagram discarded"
             );
@@ -1303,10 +1302,7 @@ impl Node {
             return STOPPED;
         }
         self.drive(Input::AdminForceView {
-            target: Ballot {
-                era: Era(era),
-                view: View(view),
-            },
+            target: Ballot::from_parts(Era::new(era), View::new(view)),
         })
     }
 
@@ -1535,13 +1531,14 @@ impl Node {
                 return CONFIG;
             }
         }
-        let pivot = match op {
-            RECONFIGURE_JOIN | RECONFIGURE_LEAVE => None,
-            _ => self.derived_pivot(&operation),
-        };
+        // The transition's target view is the plan's, and this service
+        // runs no planner, so it arms no pivot it cannot name a view for:
+        // the stop-the-world fallback carries every operation (a latency
+        // outcome, never an error).
         self.drive(Input::Reconfigure {
             op: operation,
-            pivot,
+            pivot: None,
+            nomination: None,
         })
     }
 
@@ -1731,7 +1728,7 @@ impl Node {
             leader: self.primary_index(),
             era: snapshot.era,
             view: snapshot.view,
-            config_era: self.replica.progress().config().current().era.0,
+            config_era: self.replica.progress().config().current().era.get(),
             poisoned: self.poisoned,
             fault_note: self.fault_note.clone(),
         }
@@ -1839,10 +1836,14 @@ impl Node {
     }
 
     /// One typed cluster operation over the ordinary consensus pipeline,
-    /// at the reference host's pivot policy: `pivot: None`, the
+    /// at the crate's one reconfiguration policy: `pivot: None`, the
     /// stop-the-world fallback — a latency outcome, never an error.
     pub fn reconfigure_opaque(&mut self, op: SystemOperation) -> i32 {
-        self.drive(Input::Reconfigure { op, pivot: None })
+        self.drive(Input::Reconfigure {
+            op,
+            pivot: None,
+            nomination: None,
+        })
     }
 
     /// The published frontiers: `(accepted, committed, applied)` as the
@@ -1991,8 +1992,8 @@ fn parse_member_entry(entry: &[u8]) -> Option<MemberEntry> {
 
 fn joiner_parts(
     genesis_order: Vec<vrr::configuration::Member>,
-) -> Result<(SegmentedLog, PersistedProgress, Arc<EraTable>), i32> {
-    let table = EraTable::genesis()
+) -> Result<(SegmentedBlackboard, PersistedProgress, Arc<OverlapTable>), i32> {
+    let table = OverlapTable::genesis()
         .extend(&SystemOperation::Void, VOID_SLOT)
         .and_then(|table| {
             table.extend(
@@ -2018,14 +2019,11 @@ fn joiner_parts(
             }),
         },
     ];
-    let mut journal = SegmentedLog::new();
+    let mut journal = SegmentedBlackboard::new();
     if journal.install_suffix(VOID_SLOT, &genesis).is_err() {
         return Err(CONFIG);
     }
-    let view = Ballot {
-        era,
-        view: View::INITIAL,
-    };
+    let view = Ballot::from_parts(era, View::INITIAL);
     let persisted = PersistedProgress {
         current: view,
         retained: view,
@@ -2586,7 +2584,6 @@ fn node_from_sink(
         Replica::reincarnate(
             pair,
             own_id,
-            WeightedMajority,
             journal,
             persisted,
             config,
@@ -2597,7 +2594,7 @@ fn node_from_sink(
         let (journal, mut persisted, config) =
             joiner_parts(genesis_order).map_err(|_| refused_genesis())?;
         if let Some(record) = decision.restored {
-            if record.era != config.current().era.0 {
+            if record.era != config.current().era.get() {
                 trace_line!("boot.refuse.view-era");
                 eprintln!(
                     "lunet-advisory-lock: the boot gate refuses to start \
@@ -2608,10 +2605,7 @@ fn node_from_sink(
                 );
                 return Err(CONFIG);
             }
-            let ballot = Ballot {
-                era: Era(record.era),
-                view: View(record.view),
-            };
+            let ballot = Ballot::from_parts(Era::new(record.era), View::new(record.view));
             persisted.current = ballot;
             persisted.retained = ballot;
         }
@@ -2619,7 +2613,6 @@ fn node_from_sink(
         Replica::resume(
             vouched,
             own_id,
-            WeightedMajority,
             journal,
             persisted,
             config,
@@ -2632,7 +2625,6 @@ fn node_from_sink(
         trace_line!("boot.join");
         Replica::join(
             own_id,
-            WeightedMajority,
             journal,
             persisted,
             config,
@@ -2645,8 +2637,7 @@ fn node_from_sink(
             own_id,
             system,
             genesis_order,
-            WeightedMajority,
-            SegmentedLog::new(),
+            SegmentedBlackboard::new(),
             Stability::Volatile,
             knobs,
         )
@@ -3038,25 +3029,6 @@ pub unsafe extern "C" fn lunet_lock_node_request(
         };
         node.request(json)
     })
-}
-
-impl Node {
-    fn derived_pivot(&self, op: &SystemOperation) -> Option<Pivot> {
-        let next_slot = self.replica.progress().accepted().next()?;
-        let next_table = self
-            .replica
-            .progress()
-            .config()
-            .extend(op, next_slot)
-            .ok()?;
-        let current = &self.replica.progress().config().current().config;
-        construct_pivot(
-            &WeightedMajority,
-            current,
-            &next_table.current().config,
-            self.replica.own(),
-        )
-    }
 }
 
 /// Route to [`Node::reconfigure`].
