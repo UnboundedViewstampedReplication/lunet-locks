@@ -842,8 +842,8 @@ dependencies = [
 
 [[package]]
 name = "uvr-core"
-version = "0.21.1"
-source = "git+https://github.com/lua-lunet/uvr-core.git?rev=20a7aec46f2c540b572a569de9447780eb48db8d#20a7aec46f2c540b572a569de9447780eb48db8d"
+version = "0.21.2"
+source = "git+https://github.com/lua-lunet/uvr-core.git?rev=b0657fd1733dd288b929e3548649f0b4bda77819#b0657fd1733dd288b929e3548649f0b4bda77819"
 dependencies = [
  "serde",
  "serde_json",
