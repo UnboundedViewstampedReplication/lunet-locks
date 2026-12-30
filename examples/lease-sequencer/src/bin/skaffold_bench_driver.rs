@@ -636,7 +636,9 @@ fn main() {
     let mut descriptor = String::new();
     for id in 1..=3u32 {
         descriptor.push_str(&format!(
-            "{{\"id\":{id},\"name\":\"n{id}\",\"host\":\"127.0.0.1\",\"port\":{},\"genesis\":true}}\n",
+            "{{\"id\":{id},\"system\":\"{}\",\"identity\":\"{}\",\"name\":\"n{id}\",\"host\":\"127.0.0.1\",\"port\":{},\"genesis\":true}}\n",
+            id as u64 * 101,
+            u128::from(id),
             options.base_port + id as u16
         ));
     }
